@@ -165,6 +165,7 @@ impl CanvasState {
         }
     }
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &mut Diagram, tool: &mut Tool) -> bool {
+        crate::plantuml::common::position_notes(d);
         self.scene_cache.reflow_changed(d);
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
@@ -499,7 +500,13 @@ impl CanvasState {
                     );
                     changed = true;
                 }
-            } else if d.kind != DiagramKind::Sequence {
+            } else if d.kind != DiagramKind::Sequence
+                || drag.original.keys().any(|id| {
+                    d.nodes
+                        .iter()
+                        .any(|n| n.id == *id && n.kind == NodeKind::Note)
+                })
+            {
                 let target = if self.snap {
                     Point::new(
                         ((w.x - drag.start.x) / 20.).round() * 20.,

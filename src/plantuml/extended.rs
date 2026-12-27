@@ -4,10 +4,24 @@ use super::*;
 fn declaration(tokens: &[Token]) -> Result<(String, String), Error> {
     let (name, symbol) = match tokens {
         [name] => (&name.text, &name.text),
+        [symbol, keyword, name]
+            if keyword.text == "as" && !keyword.quoted && name.quoted && !symbol.quoted =>
+        {
+            (&name.text, &symbol.text)
+        }
         [name, keyword, symbol] if keyword.text == "as" && !keyword.quoted && !symbol.quoted => {
             (&name.text, &symbol.text)
         }
-        _ => return Err(tokens[0].error("선언 형식: keyword \"이름\" as Alias")),
+        _ => {
+            return Err(tokens
+                .first()
+                .map(|t| t.error("선언 형식: keyword \"이름\" as Alias"))
+                .unwrap_or_else(|| Error {
+                    line: 1,
+                    column: 1,
+                    message: "선언 이름이 필요합니다".into(),
+                }));
+        }
     };
     if !identifier(symbol) {
         return Err(tokens[0].error("영숫자/밑줄 Alias가 필요합니다"));
@@ -39,6 +53,7 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
     let mut aliases = HashMap::new();
     let mut pending = vec![];
     let mut classifier: Option<usize> = None;
+    let mut containers: Vec<Id> = vec![];
     for mut tokens in lines {
         let first = tokens[0].clone();
         if first.quoted {
@@ -58,7 +73,7 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
                 .replace("{ static }", "static")
                 .replace("{ abstract }", "abstract");
             if node.kind == NodeKind::Enumeration {
-                if tokens.len() != 1 || !identifier(&text) {
+                if tokens.len() != 1 || !word(&text) {
                     return Err(first.error("열거형 본문에는 한 줄에 리터럴 하나를 입력하세요"));
                 }
                 node.attributes.push(Member {
@@ -102,6 +117,53 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
             }
             continue;
         }
+        if first.text == "}" && tokens.len() == 1 {
+            if containers.pop().is_none() {
+                return Err(first.error("대응하는 package 경계가 없습니다"));
+            }
+            continue;
+        }
+        if first.text == "package" && kind == DiagramKind::Class {
+            if tokens.last().is_none_or(|t| t.text != "{" || t.quoted) {
+                return Err(first.error("package 선언은 {로 끝나야 합니다"));
+            }
+            let mut body = &tokens[1..tokens.len() - 1];
+            if body.is_empty() {
+                return Err(first.error("package 이름이 필요합니다"));
+            }
+            let color = body
+                .last()
+                .filter(|t| !t.quoted && t.text.starts_with('#'))
+                .map(|t| t.text.clone());
+            if color.is_some() {
+                body = &body[..body.len() - 1];
+            }
+            let (name, symbol) = if let [name] = body
+                && !identifier(&name.text)
+            {
+                (
+                    name.text.clone(),
+                    format!("Package_{}", diagram.nodes.len()),
+                )
+            } else {
+                declaration(body)?
+            };
+            if aliases.contains_key(&symbol) {
+                return Err(first.error("중복 Alias"));
+            }
+            let mut node = Node::new(NodeKind::Package, Point::default());
+            node.name = name;
+            node.plantuml_alias = Some(symbol.clone());
+            node.boundary = containers.last().copied();
+            node.color = color;
+            aliases.insert(symbol, node.id);
+            containers.push(node.id);
+            diagram.nodes.push(node);
+            if containers.len() > 64 {
+                return Err(first.error("패키지 중첩 64단계 제한 초과"));
+            }
+            continue;
+        }
         if tokens
             .iter()
             .map(|t| t.text.as_str())
@@ -132,6 +194,7 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
             (DiagramKind::Class, "interface") => Some(NodeKind::Interface),
             (DiagramKind::Class, "enum") => Some(NodeKind::Enumeration),
             (DiagramKind::StateMachine, "state") => Some(NodeKind::State),
+            (_, "note") => Some(NodeKind::Note),
             _ => None,
         };
         if let Some(node_kind) = node_kind {
@@ -143,12 +206,22 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
             if end < 2 {
                 return Err(first.error("이름이 필요합니다"));
             }
-            let (name, symbol) = declaration(&tokens[1..end])?;
+            let mut body = &tokens[1..end];
+            let color = body
+                .last()
+                .filter(|t| !t.quoted && t.text.starts_with('#'))
+                .map(|t| t.text.clone());
+            if color.is_some() {
+                body = &body[..body.len() - 1];
+            }
+            let (name, symbol) = declaration(body)?;
             if aliases.contains_key(&symbol) {
                 return Err(first.error("중복 Alias"));
             }
             let mut node = Node::new(node_kind, Point::default());
             node.name = name;
+            node.boundary = containers.last().copied();
+            node.color = color;
             node.plantuml_alias = Some(symbol.clone());
             aliases.insert(symbol, node.id);
             if has_body {
@@ -187,7 +260,7 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
             return Err(first.error("요소/관계 4096개 제한 초과"));
         }
     }
-    if classifier.is_some() {
+    if classifier.is_some() || !containers.is_empty() {
         return Err(Error {
             line: source.lines().count(),
             column: 1,
@@ -195,6 +268,24 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
         });
     }
     for tokens in pending {
+        if kind == DiagramKind::Sequence {
+            for token in [&tokens[0], &tokens[2]] {
+                if !aliases.contains_key(&token.text) {
+                    if !identifier(&token.text) {
+                        return Err(token.error("참여자 Alias가 올바르지 않습니다"));
+                    }
+                    let participant = Participant {
+                        id: id(),
+                        name: token.text.clone(),
+                        actor: false,
+                        type_ref: None,
+                        plantuml_alias: Some(token.text.clone()),
+                    };
+                    aliases.insert(token.text.clone(), participant.id);
+                    diagram.sequence.participants.push(participant);
+                }
+            }
+        }
         let endpoint = |token: &Token, diagram: &mut Diagram, initial: bool| -> Result<Id, Error> {
             if kind == DiagramKind::StateMachine && token.text == "[*]" {
                 let nk = if initial {
@@ -215,17 +306,20 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
                 .copied()
                 .ok_or_else(|| token.error(format!("선언되지 않은 Alias: {}", token.text)))
         };
-        let source = endpoint(&tokens[0], &mut diagram, true)?;
-        let target = endpoint(&tokens[2], &mut diagram, false)?;
+        let mut source = endpoint(&tokens[0], &mut diagram, true)?;
+        let mut target = endpoint(&tokens[2], &mut diagram, false)?;
         let name = tokens.get(4).map(|t| t.text.clone()).unwrap_or_default();
         let op = tokens[1].text.as_str();
         if kind == DiagramKind::Sequence {
             let message_kind = match op {
-                "->" => MessageKind::Sync,
-                "->>" => MessageKind::Async,
-                "-->" => MessageKind::Return,
+                "->" | "<-" => MessageKind::Sync,
+                "->>" | "<<-" => MessageKind::Async,
+                "-->" | "<--" => MessageKind::Return,
                 _ => return Err(tokens[1].error("시퀀스 지원 화살표: ->, ->>, -->")),
             };
+            if op.starts_with('<') {
+                std::mem::swap(&mut source, &mut target);
+            }
             diagram.sequence.messages.push(Message {
                 id: id(),
                 source,
@@ -236,14 +330,19 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
             });
         } else {
             let (relation_kind, reverse) = if kind == DiagramKind::StateMachine {
-                if op != "-->" {
-                    return Err(tokens[1].error("상태 전이에는 -->를 사용하세요"));
+                if op == ".." {
+                    (RelationKind::Comment, false)
+                } else {
+                    if op != "-->" {
+                        return Err(tokens[1].error("상태 전이에는 -->를 사용하세요"));
+                    }
+                    (RelationKind::Association, false)
                 }
-                (RelationKind::Association, false)
             } else {
                 match op {
                     "--" | "-->" | "<--" | "<-->" => (RelationKind::Association, false),
                     "..>" => (RelationKind::Dependency, false),
+                    ".." => (RelationKind::Comment, false),
                     "--|>" => (RelationKind::Generalization, false),
                     "<|--" => (RelationKind::Generalization, true),
                     "..|>" => (RelationKind::Realization, false),
@@ -272,7 +371,7 @@ pub(super) fn parse(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
     Ok(diagram)
 }
 
-pub(super) fn participant_alias(p: &Participant) -> String {
+pub(crate) fn participant_alias(p: &Participant) -> String {
     p.plantuml_alias
         .clone()
         .unwrap_or_else(|| format!("P_{}", p.id.simple()))
@@ -289,7 +388,7 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
     );
     if kind == DiagramKind::Sequence {
         let s = &diagram.sequence;
-        if !diagram.nodes.is_empty()
+        if diagram.nodes.iter().any(|n| n.kind != NodeKind::Note)
             || !diagram.relations.is_empty()
             || !s.activations.is_empty()
             || !s.fragments.is_empty()
@@ -308,6 +407,14 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
                 quoted(&p.name),
                 alias
             ));
+        }
+        for note in diagram.nodes.iter().filter(|n| {
+            n.kind == NodeKind::Note
+                && n.note_attachment
+                    .as_ref()
+                    .is_some_and(|a| a.after.is_none())
+        }) {
+            common::emit_note(&mut out, note, diagram)?;
         }
         for m in &s.messages {
             let a = s
@@ -333,18 +440,55 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
                 participant_alias(b),
                 encode_text(&m.text)
             ));
+            for note in diagram.nodes.iter().filter(|n| {
+                n.kind == NodeKind::Note
+                    && n.note_attachment
+                        .as_ref()
+                        .is_some_and(|a| a.after == Some(m.id))
+            }) {
+                common::emit_note(&mut out, note, diagram)?;
+            }
         }
     } else {
         let mut seen = HashSet::new();
-        for n in &diagram.nodes {
-            if n.boundary.is_some() {
-                return Err("클래스 패키지/복합 상태 PlantUML은 아직 지원하지 않습니다".into());
+        fn order<'a>(
+            d: &'a Diagram,
+            parent: Option<Id>,
+            depth: usize,
+            ordered: &mut Vec<(Option<&'a Node>, usize)>,
+        ) -> Result<(), String> {
+            if depth > 64 {
+                return Err("패키지 중첩 64단계 제한 초과".into());
+            }
+            for n in d.nodes.iter().filter(|n| n.boundary == parent) {
+                ordered.push((Some(n), depth));
+                if n.kind == NodeKind::Package {
+                    order(d, Some(n.id), depth + 1, ordered)?;
+                    ordered.push((None, depth));
+                }
+            }
+            Ok(())
+        }
+        let mut ordered = vec![];
+        order(diagram, None, 0, &mut ordered)?;
+        if ordered.iter().filter(|(n, _)| n.is_some()).count() != diagram.nodes.len() {
+            return Err("패키지 참조/순환을 확인하세요".into());
+        }
+        for (entry, depth) in ordered {
+            let Some(n) = entry else {
+                out.push_str(&format!("{}}}\n", "    ".repeat(depth)));
+                continue;
+            };
+            if n.kind == NodeKind::Note {
+                common::emit_note(&mut out, n, diagram)?;
+                continue;
             }
             let keyword = match (kind, n.kind) {
                 (DiagramKind::Class, NodeKind::Class) => "class",
                 (DiagramKind::Class, NodeKind::AbstractClass) => "abstract class",
                 (DiagramKind::Class, NodeKind::Interface) => "interface",
                 (DiagramKind::Class, NodeKind::Enumeration) => "enum",
+                (DiagramKind::Class, NodeKind::Package) => "package",
                 (DiagramKind::StateMachine, NodeKind::State) => "state",
                 (DiagramKind::StateMachine, NodeKind::InitialState | NodeKind::FinalState) => {
                     continue;
@@ -354,14 +498,28 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
             if !identifier(&alias(n)) || !seen.insert(alias(n)) {
                 return Err("잘못되거나 중복된 Alias".into());
             }
-            out.push_str(&format!("{} {} as {}", keyword, quoted(&n.name), alias(n)));
+            out.push_str(&format!(
+                "{}{} {} as {}{}",
+                "    ".repeat(depth),
+                keyword,
+                quoted(&n.name),
+                alias(n),
+                n.color
+                    .as_ref()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or_default()
+            ));
+            if n.kind == NodeKind::Package {
+                out.push_str(" {\n");
+                continue;
+            }
             if kind == DiagramKind::Class {
                 out.push_str(" {\n");
                 for (method, members) in [(false, &n.attributes), (true, &n.methods)] {
                     for m in members {
                         let text = if n.kind == NodeKind::Enumeration {
                             if method
-                                || !identifier(&m.name)
+                                || !word(&m.name)
                                 || !m.type_name.is_empty()
                                 || !m.value.is_empty()
                                 || m.is_static
@@ -438,7 +596,11 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
                 .find(|n| n.id == r.target)
                 .ok_or("도착 요소 없음")?;
             let op = if kind == DiagramKind::StateMachine {
-                "-->"
+                if r.kind == RelationKind::Comment {
+                    ".."
+                } else {
+                    "-->"
+                }
             } else {
                 match r.kind {
                     RelationKind::Association => match (r.source_navigation, r.target_navigation) {
@@ -451,6 +613,7 @@ pub(super) fn generate(diagram: &Diagram) -> Result<String, String> {
                     RelationKind::Generalization => "--|>",
                     RelationKind::Realization => "..|>",
                     RelationKind::Dependency => "..>",
+                    RelationKind::Comment => "..",
                     RelationKind::Aggregation => "o--",
                     RelationKind::Composition => "*--",
                     _ => return Err("미지원 클래스 관계".into()),

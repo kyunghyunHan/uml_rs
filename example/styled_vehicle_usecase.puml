@@ -1,0 +1,40 @@
+@startuml
+left to right direction
+title SDV-OTA 차량 시스템 Use Case
+caption 검토용 설계 초안 — 확정된 자동차 요구사항이 아님
+
+skinparam backgroundColor #F8FAFC
+skinparam shadowing false
+skinparam defaultFontName NanumGothic
+skinparam ArrowColor #475569
+skinparam usecase {
+    BackgroundColor #E0F2FE
+    BorderColor #0284C7
+    FontColor #0F172A
+}
+skinparam note {
+    BackgroundColor #FEF3C7
+    BorderColor #D97706
+}
+
+actor "운전자" as Driver
+actor "OTA 서버" as Server
+package "SDV-OTA 차량 시스템" as System {
+    usecase "차량 시동 및 종료" as Start
+    usecase "차량 상태 확인" as Status
+    usecase "소프트웨어 업데이트" as Update
+    usecase "업데이트 검증" as Verify
+}
+Driver -- Start
+Driver -- Status
+Server -- Update
+Update ..> Verify : <<include>>
+
+note right of Update
+주차 상태와 배터리 잔량을 확인한다.
+업데이트 실패 시 이전 버전으로 복구한다.
+end note
+
+note "AI가 만든 코드를 제목·스타일·노트와 함께 수정할 수 있습니다." as Review #LightYellow
+Review .. System
+@enduml

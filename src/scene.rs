@@ -33,6 +33,8 @@ pub struct Scene {
     pub items: Vec<Item>,
     pub boxes: HashMap<Id, Layout>,
     pub event_y: HashMap<Id, f32>,
+    pub background: Option<[u8; 4]>,
+    pub styles: HashMap<Id, crate::plantuml::style::ShapeStyle>,
 }
 /// Cache only world geometry. View changes, selection and theme do not invalidate it.
 #[derive(Default)]
@@ -57,6 +59,7 @@ impl SceneCache {
                 && old.nodes == d.nodes
                 && old.relations == d.relations
                 && old.sequence == d.sequence
+                && old.preamble == d.preamble
         });
         if !unchanged {
             self.scene = std::sync::Arc::new(build(d));
@@ -372,15 +375,148 @@ fn actor(s: &mut Scene, id: Id, r: Layout, name: &str) {
         );
     }
 }
+fn draw_note(s: &mut Scene, n: &Node) {
+    let r = n.layout;
+    let x = r.pos.x;
+    let y = r.pos.y;
+
+    s.rect(n.id, r, true);
+    s.line(
+        n.id,
+        vec![
+            Point::new(x + r.size.x - 18., y),
+            Point::new(x + r.size.x - 18., y + 18.),
+            Point::new(x + r.size.x, y + 18.),
+        ],
+        false,
+    );
+    for (i, line) in crate::text_layout::wrap(&n.name, 14., r.size.x - 28.)
+        .iter()
+        .enumerate()
+    {
+        s.text(n.id, x + 10., y + 25. + i as f32 * 23., line, 14.);
+    }
+}
+
 pub fn build(d: &Diagram) -> Scene {
+    let mut scene = if d.kind == DiagramKind::Sequence {
+        sequence_scene(&d.sequence)
+    } else {
+        graph_scene(d)
+    };
+    if d.kind == DiagramKind::Sequence {
+        for n in d.nodes.iter().filter(|n| n.kind == NodeKind::Note) {
+            scene.boxes.insert(n.id, n.layout);
+            draw_note(&mut scene, n);
+        }
+    }
+    decorate(&mut scene, d);
+    scene
+}
+fn decorate(scene: &mut Scene, d: &Diagram) {
+    let styles = crate::plantuml::style::resolve(&d.preamble);
+    scene.background = styles.background;
+    for n in &d.nodes {
+        let kind = match n.kind {
+            NodeKind::Actor => "actor",
+            NodeKind::UseCase => "usecase",
+            NodeKind::Boundary => "boundary",
+            NodeKind::Package => "package",
+            NodeKind::Note => "note",
+            NodeKind::Interface => "interface",
+            NodeKind::Enumeration => "enum",
+            NodeKind::State | NodeKind::InitialState | NodeKind::FinalState => "state",
+            _ => "class",
+        };
+        let mut rule = styles.shape(kind);
+        if n.kind == NodeKind::Note && rule.fill.is_none() {
+            rule.fill = Some([255, 255, 224, 255]);
+        }
+        if let Some(color) = &n.color
+            && let Some(color) = crate::plantuml::style::color(color)
+        {
+            rule.fill = Some(color);
+        }
+        scene.styles.insert(n.id, rule);
+    }
+    for p in &d.sequence.participants {
+        scene.styles.insert(
+            p.id,
+            styles.shape(if p.actor { "actor" } else { "participant" }),
+        );
+    }
+    for id in d
+        .relations
+        .iter()
+        .map(|r| r.id)
+        .chain(d.sequence.messages.iter().map(|m| m.id))
+    {
+        scene.styles.insert(id, styles.shape("arrow"));
+    }
+    let bounds = scene.bounds().unwrap_or(Layout::new(0., 0., 500., 100.));
+    let width = bounds.size.x.max(300.);
+    let mut top = bounds.pos.y - 18.;
+    for (index, (word, text, size)) in [
+        ("title", &d.preamble.title, styles.title_size.unwrap_or(22.)),
+        ("header", &d.preamble.header, 13.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if text.is_empty() {
+            continue;
+        }
+        let lines = crate::text_layout::wrap(text, size, width.max(700.));
+        top -= lines.len() as f32 * (size + 8.);
+        let owner = uuid::Uuid::from_u128(d.id.as_u128() ^ (index as u128 + 1));
+        scene.styles.insert(owner, styles.shape(word));
+        for (i, line) in lines.iter().enumerate() {
+            let x = aligned_x(d, word, bounds, text_width(line, size));
+            scene.text(owner, x, top + i as f32 * (size + 8.), line, size);
+        }
+        top -= 12.;
+    }
+    let mut bottom = bounds.pos.y + bounds.size.y + 20.;
+    for (index, (word, text)) in [
+        ("caption", &d.preamble.caption),
+        ("legend", &d.preamble.legend),
+        ("footer", &d.preamble.footer),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if text.is_empty() {
+            continue;
+        }
+        let owner = uuid::Uuid::from_u128(d.id.as_u128() ^ (index as u128 + 3));
+        scene.styles.insert(owner, styles.shape(word));
+        for line in crate::text_layout::wrap(text, 14., width.max(700.)) {
+            let x = aligned_x(d, word, bounds, text_width(&line, 14.));
+            scene.text(owner, x, bottom, line, 14.);
+            bottom += 23.;
+        }
+        bottom += 12.;
+    }
+}
+fn aligned_x(d: &Diagram, word: &str, bounds: Layout, text_width: f32) -> f32 {
+    match d
+        .preamble
+        .alignments
+        .get(word)
+        .map(String::as_str)
+        .unwrap_or("center")
+    {
+        "left" => bounds.pos.x,
+        "right" => bounds.pos.x + bounds.size.x - text_width,
+        _ => bounds.pos.x + (bounds.size.x - text_width) / 2.,
+    }
+}
+fn graph_scene(d: &Diagram) -> Scene {
     let mut prepared = d.clone();
     for n in &mut prepared.nodes {
         n.reflow();
     }
     let d = &prepared;
-    if d.kind == DiagramKind::Sequence {
-        return sequence_scene(&d.sequence);
-    }
     let mut s = Scene::default();
     for n in d
         .nodes
@@ -574,24 +710,7 @@ pub fn build(d: &Diagram) -> Scene {
                     );
                 }
             }
-            NodeKind::Note => {
-                s.rect(n.id, r, true);
-                s.line(
-                    n.id,
-                    vec![
-                        Point::new(x + r.size.x - 18., y),
-                        Point::new(x + r.size.x - 18., y + 18.),
-                        Point::new(x + r.size.x, y + 18.),
-                    ],
-                    false,
-                );
-                for (i, line) in crate::text_layout::wrap(&n.name, 14., r.size.x - 28.)
-                    .iter()
-                    .enumerate()
-                {
-                    s.text(n.id, x + 10., y + 25. + i as f32 * 23., line, 14.);
-                }
-            }
+            NodeKind::Note => draw_note(&mut s, n),
             _ => {
                 let layout = crate::text_layout::class_layout(
                     n,
@@ -727,12 +846,33 @@ fn sequence_scene(seq: &Sequence) -> Scene {
     }
     s
 }
+fn rgba(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+fn css(c: [u8; 4]) -> String {
+    if c[3] == 0 {
+        "none".into()
+    } else {
+        format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+    }
+}
 fn color() -> Color32 {
     Color32::from_rgb(36, 48, 68)
 }
 pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, zoom: f32) {
     let map = |p: Point| Pos2::new(origin.x + pan.x + p.x * zoom, origin.y + pan.y + p.y * zoom);
-    let stroke = Stroke::new(1.5 * zoom, color());
+    if let Some(background) = scene.background {
+        painter.rect_filled(
+            painter.clip_rect(),
+            0.,
+            Color32::from_rgba_unmultiplied(
+                background[0],
+                background[1],
+                background[2],
+                background[3],
+            ),
+        );
+    }
     for item in &scene.items {
         let bounds = primitive_bounds(&item.primitive);
         let screen = Rect::from_min_size(
@@ -743,6 +883,11 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
             continue;
         }
 
+        let rule = scene.styles.get(&item.owner).cloned().unwrap_or_default();
+        let stroke_color = rule.stroke.map(rgba).unwrap_or_else(color);
+        let text_color = rule.text.map(rgba).unwrap_or_else(color);
+        let fill_color = rule.fill.map(rgba).unwrap_or(Color32::WHITE);
+        let stroke = Stroke::new(1.5 * zoom, stroke_color);
         match &item.primitive {
             Primitive::Rect { rect, fill } => {
                 let r = Rect::from_min_size(
@@ -752,8 +897,8 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
                 painter.rect(
                     r,
                     0.,
-                    if *fill {
-                        Color32::WHITE
+                    if *fill || rule.fill.is_some() {
+                        fill_color
                     } else {
                         Color32::TRANSPARENT
                     },
@@ -765,7 +910,7 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
                 painter.add(egui::epaint::EllipseShape {
                     center: map(r.center()),
                     radius: egui::vec2(r.size.x * zoom / 2., r.size.y * zoom / 2.),
-                    fill: Color32::WHITE,
+                    fill: fill_color,
                     stroke,
                 });
             }
@@ -779,7 +924,7 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
                 if *closed {
                     painter.add(egui::Shape::convex_polygon(
                         p,
-                        if *fill == 2 { color() } else { Color32::WHITE },
+                        if *fill == 2 { stroke_color } else { fill_color },
                         stroke,
                     ));
                 } else {
@@ -815,10 +960,10 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
                     0.,
                     egui::TextFormat {
                         font_id: egui::FontId::proportional(size * zoom),
-                        color: color(),
+                        color: text_color,
                         italics: *italic,
                         underline: if *underline {
-                            Stroke::new(zoom, color())
+                            Stroke::new(zoom, text_color)
                         } else {
                             Stroke::NONE
                         },
@@ -826,7 +971,7 @@ pub fn paint(scene: &Scene, painter: &egui::Painter, origin: Pos2, pan: Point, z
                     },
                 );
                 let galley = painter.layout_job(job);
-                painter.galley(map(*pos), galley, color());
+                painter.galley(map(*pos), galley, text_color);
             }
         }
     }
@@ -873,17 +1018,23 @@ pub fn svg(scene: &Scene, options: &ExportOptions) -> Result<(String, u32, u32),
     if !options.transparent {
         let _ = write!(
             out,
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"white\"/>",
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
             r.pos.x - options.margin as f32,
             r.pos.y - options.margin as f32,
             w / options.scale as f32,
-            h / options.scale as f32
+            h / options.scale as f32,
+            scene.background.map(css).unwrap_or_else(|| "white".into())
         );
     }
     out.push_str(
         "<g stroke=\"#243044\" stroke-width=\"1.5\" fill=\"none\" stroke-linejoin=\"round\">",
     );
     for item in &scene.items {
+        let rule = scene.styles.get(&item.owner).cloned().unwrap_or_default();
+        let stroke_color = rule.stroke.map(css).unwrap_or_else(|| "#243044".into());
+        let fill_color = rule.fill.map(css).unwrap_or_else(|| "white".into());
+        let text_color = rule.text.map(css).unwrap_or_else(|| "#243044".into());
+        let _ = write!(out, "<g stroke=\"{stroke_color}\">");
         match &item.primitive {
             Primitive::Rect { rect: r, fill } => {
                 let _ = write!(
@@ -893,18 +1044,23 @@ pub fn svg(scene: &Scene, options: &ExportOptions) -> Result<(String, u32, u32),
                     r.pos.y,
                     r.size.x,
                     r.size.y,
-                    if *fill { "white" } else { "none" }
+                    if *fill || rule.fill.is_some() {
+                        fill_color.as_str()
+                    } else {
+                        "none"
+                    }
                 );
             }
             Primitive::Ellipse(r) => {
                 let c = r.center();
                 let _ = write!(
                     out,
-                    "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"white\"/>",
+                    "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\"/>",
                     c.x,
                     c.y,
                     r.size.x / 2.,
-                    r.size.y / 2.
+                    r.size.y / 2.,
+                    fill_color
                 );
             }
             Primitive::Path {
@@ -924,8 +1080,8 @@ pub fn svg(scene: &Scene, options: &ExportOptions) -> Result<(String, u32, u32),
                     if *closed { "polygon" } else { "polyline" },
                     pts,
                     match fill {
-                        1 => "white",
-                        2 => "#243044",
+                        1 => fill_color.as_str(),
+                        2 => stroke_color.as_str(),
                         _ => "none",
                     },
                     if *dash {
@@ -951,14 +1107,16 @@ pub fn svg(scene: &Scene, options: &ExportOptions) -> Result<(String, u32, u32),
                 };
                 let _ = write!(
                     out,
-                    "<text x=\"0\" y=\"0\" transform=\"{}\" font-family=\"NanumGothic\" font-size=\"{}\" fill=\"#243044\" stroke=\"none\" text-decoration=\"{}\">{}</text>",
+                    "<text x=\"0\" y=\"0\" transform=\"{}\" font-family=\"NanumGothic\" font-size=\"{}\" fill=\"{}\" stroke=\"none\" text-decoration=\"{}\">{}</text>",
                     transform,
                     size,
+                    text_color,
                     if *underline { "underline" } else { "none" },
                     escape(text)
                 );
             }
         }
+        out.push_str("</g>");
     }
     out.push_str("</g></svg>");
     Ok((out, w as u32, h as u32))

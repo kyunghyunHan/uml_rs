@@ -407,6 +407,7 @@ pub fn properties(
         }
         ui.collapsing("외형 · 배치", |ui| {
             let old_size = n.layout.size;
+            let old_pos = n.layout.pos;
             ui.label("위치 / 크기");
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::DragValue::new(&mut n.layout.pos.x).prefix("X "));
@@ -424,7 +425,7 @@ pub fn properties(
                         .prefix("H "),
                 );
             });
-            if n.layout.size != old_size {
+            if n.layout.size != old_size || n.layout.pos != old_pos {
                 n.sizing = SizeMode::Manual;
             }
         });
@@ -534,9 +535,6 @@ pub fn properties(
             .selected_text(r.kind.label())
             .show_ui(ui, |ui| {
                 for &kind in RelationKind::allowed(d.kind) {
-                    if state.puml_only && kind == RelationKind::Comment {
-                        continue;
-                    }
                     if crate::palette::relation_option(
                         ui,
                         kind.label(),

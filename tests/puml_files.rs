@@ -136,7 +136,7 @@ fn lock_and_failed_export_do_not_replace_valid_files() {
     doc.source.text = plantuml::generate(doc.diagram()).unwrap();
     doc.diagram_mut()
         .nodes
-        .push(Node::new(NodeKind::Note, Point::default()));
+        .push(Node::new(NodeKind::Class, Point::default()));
     assert!(doc.save_to(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

@@ -40,6 +40,7 @@ pub fn connection_start(d: &Diagram, source: Id, kind: RelationKind) -> Result<(
         }
     }
     if d.kind == DiagramKind::StateMachine
+        && kind != RelationKind::Comment
         && !matches!(node.kind, NodeKind::State | NodeKind::InitialState)
     {
         return Err("시작 대상으로 일반 상태 또는 시작 상태를 선택하세요".into());
@@ -290,10 +291,13 @@ pub fn workspace_diagnostics(p: &Workspace) -> Vec<Diagnostic> {
                         | NodeKind::Package
                         | NodeKind::Note
                 ),
-                DiagramKind::Sequence => false,
+                DiagramKind::Sequence => n.kind == NodeKind::Note,
                 DiagramKind::StateMachine => matches!(
                     n.kind,
-                    NodeKind::State | NodeKind::InitialState | NodeKind::FinalState
+                    NodeKind::State
+                        | NodeKind::InitialState
+                        | NodeKind::FinalState
+                        | NodeKind::Note
                 ),
             };
             if !allowed {
@@ -312,6 +316,28 @@ pub fn workspace_diagnostics(p: &Workspace) -> Vec<Diagnostic> {
                 })
             {
                 issue(n.id, "포함 경계/패키지를 찾을 수 없습니다".into());
+            }
+            if let Some(attachment) = &n.note_attachment {
+                let valid_targets: HashSet<_> = if d.kind == DiagramKind::Sequence {
+                    d.sequence.participants.iter().map(|p| p.id).collect()
+                } else {
+                    d.nodes.iter().map(|n| n.id).collect()
+                };
+                if n.kind != NodeKind::Note
+                    || attachment.targets.is_empty()
+                    || attachment
+                        .targets
+                        .iter()
+                        .any(|id| *id == n.id || !valid_targets.contains(id))
+                {
+                    issue(n.id, "노트의 연결 대상이 올바르지 않습니다".into());
+                }
+                if attachment
+                    .after
+                    .is_some_and(|id| !d.sequence.messages.iter().any(|m| m.id == id))
+                {
+                    issue(n.id, "노트의 메시지 참조가 올바르지 않습니다".into());
+                }
             }
             let mut visited = HashSet::from([n.id]);
             let mut current = n.id;

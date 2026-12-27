@@ -43,6 +43,33 @@ fn alias(n: &Node) -> String {
             .unwrap_or_else(|| format!("N_{}", n.id.simple())),
     }
 }
+fn aliases(d: &Diagram) -> HashMap<Id, String> {
+    let mut result: HashMap<_, _> = d.nodes.iter().map(|n| (n.id, alias(n))).collect();
+    result.extend(
+        d.sequence
+            .participants
+            .iter()
+            .map(|p| (p.id, crate::plantuml::participant_alias(p))),
+    );
+    let mut count = HashMap::new();
+    for n in &d.nodes {
+        if let Some(a) = &n.note_attachment {
+            let targets: Vec<_> = a
+                .targets
+                .iter()
+                .filter_map(|id| result.get(id).cloned())
+                .collect();
+            let after = a
+                .after
+                .and_then(|id| d.sequence.messages.iter().position(|m| m.id == id));
+            let key = format!("@note:{:?}:{targets:?}:{after:?}", a.side);
+            let ordinal = count.entry(key.clone()).or_insert(0usize);
+            result.insert(n.id, format!("{key}:{ordinal}"));
+            *ordinal += 1;
+        }
+    }
+    result
+}
 // Only our footer is presentation metadata. Identical text inside a quoted
 // multi-line name or an ordinary source comment must remain editable source.
 fn footer_start(source: &str) -> usize {
@@ -73,7 +100,7 @@ pub fn strip(source: &str) -> String {
     out
 }
 pub fn attach(source: &str, d: &Diagram) -> Result<String, String> {
-    let lookup: HashMap<_, _> = d.nodes.iter().map(|n| (n.id, alias(n))).collect();
+    let lookup = aliases(d);
     let mut ordinals = HashMap::new();
     let mut relations = vec![];
     for r in &d.relations {
@@ -108,7 +135,7 @@ pub fn attach(source: &str, d: &Diagram) -> Result<String, String> {
             .nodes
             .iter()
             .map(|n| NodeView {
-                alias: alias(n),
+                alias: lookup[&n.id].clone(),
                 layout: n.layout,
                 sizing: n.sizing,
                 hide_empty: n.hide_empty,
@@ -143,18 +170,23 @@ pub fn restore(source: &str, d: &mut Diagram) -> Result<(), String> {
         return Ok(());
     }
     let mut candidate = d.clone();
+    let stable_aliases = aliases(&candidate);
     let mut seen = HashSet::new();
     for saved in data.nodes {
         if !seen.insert(saved.alias.clone()) {
             return Err("배치 주석의 Alias가 중복됩니다".into());
         }
-        if let Some(node) = candidate.nodes.iter_mut().find(|n| alias(n) == saved.alias) {
+        if let Some(node) = candidate
+            .nodes
+            .iter_mut()
+            .find(|n| stable_aliases.get(&n.id) == Some(&saved.alias))
+        {
             node.layout = saved.layout;
             node.sizing = saved.sizing;
             node.hide_empty = saved.hide_empty;
         }
     }
-    let lookup: HashMap<_, _> = candidate.nodes.iter().map(|n| (n.id, alias(n))).collect();
+    let lookup = aliases(&candidate);
     let mut seen = HashSet::new();
     for saved in data.relations {
         let key = format!(

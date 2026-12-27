@@ -37,7 +37,12 @@ fn main() {
         include_str!("../example/basic_sequence.puml"),
         include_str!("../example/basic_state.puml"),
     ];
-    let diagram = uml_studio::plantuml::parse(examples[index % examples.len()]).unwrap();
+    let source = if args.iter().any(|a| a == "--styled") {
+        include_str!("../example/styled_vehicle_usecase.puml")
+    } else {
+        examples[index % examples.len()]
+    };
+    let diagram = uml_studio::plantuml::parse(source).unwrap();
     let selected = diagram.nodes.first().map(|n| n.id);
     app.set_diagram(diagram);
     if args.iter().any(|a| a == "--inspector")

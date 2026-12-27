@@ -231,7 +231,7 @@ impl UmlApp {
                 }
                 ui.menu_button("보기", |ui| {
                     if ui.checkbox(&mut self.prefs.dark_mode, "다크 테마").changed() { crate::theme::apply_mode(ctx, self.prefs.dark_mode); self.prefs.persist(); }
-                    if ui.button("지원 문법").clicked() { self.error = Some("PlantUML 부분집합을 지원합니다. Use Case, Class, 기본 Sequence, 평면 State Machine. note·스타일·include·시퀀스 활성/프래그먼트·복합 상태 등은 아직 지원하지 않습니다. 자세한 문법은 README를 확인하세요.".into()); ui.close(); }
+                    if ui.button("지원 문법").clicked() { self.error = Some("PlantUML 부분집합을 지원합니다. Use Case, Class, 기본 Sequence, 평면 State Machine. 제목·스타일 보존·노트·패키지를 지원합니다. 원격 include·시퀀스 활성/프래그먼트·복합 상태 등은 아직 지원하지 않습니다. 자세한 문법은 README를 확인하세요.".into()); ui.close(); }
                 });
             });
         });
@@ -430,6 +430,27 @@ impl UmlApp {
             if let Some(error) = &doc.source.error {
                 ui.colored_label(ui.visuals().error_fg_color, error.to_string());
             }
+            let mut style_warnings =
+                crate::plantuml::style::resolve(&doc.diagram().preamble).warnings;
+            for node in &doc.diagram().nodes {
+                if let Some(color) = &node.color
+                    && crate::plantuml::style::color(color).is_none()
+                {
+                    style_warnings.push(format!(
+                        "{color}: 색상 원문을 보존하며 미리보기는 기본 색상을 사용합니다"
+                    ));
+                }
+            }
+            if !style_warnings.is_empty() {
+                ui.collapsing(
+                    format!("스타일 안내 {}개 · 원문 보존", style_warnings.len()),
+                    |ui| {
+                        for warning in style_warnings.iter().take(8) {
+                            ui.small(warning);
+                        }
+                    },
+                );
+            }
             if let Some(error) = &doc.source.generation_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -532,6 +553,23 @@ impl UmlApp {
                 });
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.collapsing("다이어그램 제목·설명", |ui| {
+                        let id = doc.workspace.diagrams[0].id;
+                        let preamble = &mut doc.workspace.diagrams[0].preamble;
+                        ui.label("제목");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut preamble.title)
+                                .id(egui::Id::new(("diagram-title", id)))
+                                .desired_rows(2)
+                                .desired_width(ui.available_width()),
+                        );
+                        ui.label("캡션");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut preamble.caption)
+                                .desired_rows(2)
+                                .desired_width(ui.available_width()),
+                        );
+                    });
                     properties::properties(
                         ui,
                         &mut doc.workspace.diagrams[0],
@@ -566,17 +604,21 @@ impl UmlApp {
                         NodeKind::UseCase,
                         NodeKind::Boundary,
                         NodeKind::Package,
+                        NodeKind::Note,
                     ],
                     DiagramKind::Class => &[
                         NodeKind::Class,
                         NodeKind::Interface,
                         NodeKind::AbstractClass,
                         NodeKind::Enumeration,
+                        NodeKind::Package,
+                        NodeKind::Note,
                     ],
                     DiagramKind::StateMachine => &[
                         NodeKind::State,
                         NodeKind::InitialState,
                         NodeKind::FinalState,
+                        NodeKind::Note,
                     ],
                     DiagramKind::Sequence => &[],
                 };
@@ -589,10 +631,7 @@ impl UmlApp {
                 }
                 if d.kind != DiagramKind::Sequence {
                     ui.menu_button("관계 연결", |ui| {
-                        for choice in crate::palette::relation_choices(d.kind)
-                            .into_iter()
-                            .filter(|choice| choice.kind != RelationKind::Comment)
-                        {
+                        for choice in crate::palette::relation_choices(d.kind).into_iter() {
                             if crate::palette::relation_option(
                                 ui,
                                 &choice.label,
@@ -609,6 +648,26 @@ impl UmlApp {
                         }
                     });
                 } else {
+                    if ui
+                        .add_enabled(
+                            !d.sequence.participants.is_empty(),
+                            egui::Button::new("노트 추가"),
+                        )
+                        .clicked()
+                    {
+                        let mut note = Node::new(NodeKind::Note, Point::new(250., 150.));
+                        note.name = "노트 내용을 입력하세요".into();
+                        note.sizing = SizeMode::Auto;
+                        note.note_attachment = Some(NoteAttachment {
+                            side: NoteSide::Over,
+                            targets: d.sequence.participants.iter().map(|p| p.id).collect(),
+                            after: d.sequence.messages.last().map(|m| m.id),
+                        });
+                        doc.canvas.selection = std::collections::HashSet::from([note.id]);
+                        d.nodes.push(note);
+                        self.show_properties = true;
+                        crate::plantuml::common::position_notes(d);
+                    }
                     if ui.button("참여자 추가").clicked() {
                         let p = Participant {
                             id: id(),
@@ -1021,6 +1080,13 @@ fn highlight(source: &str, dark: bool) -> egui::text::LayoutJob {
             "enum ",
             "participant ",
             "state ",
+            "title ",
+            "caption ",
+            "skinparam ",
+            "note ",
+            "legend",
+            "end note",
+            "end title",
         ]
         .iter()
         .any(|s| trimmed.starts_with(s))
@@ -1411,5 +1477,91 @@ mod tests {
                 .contains("saved from source editor")
         );
         assert!(!app.documents[0].dirty());
+    }
+    #[test]
+    fn title_and_note_can_be_edited_in_the_inspector_without_losing_styles() {
+        let size = egui::vec2(1440., 920.);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.set_diagram(
+            crate::plantuml::parse(include_str!("../example/styled_vehicle_usecase.puml")).unwrap(),
+        );
+        let index = app.active;
+        let diagram_id = app.documents[index].diagram().id;
+        let note_id = app.documents[index]
+            .diagram()
+            .nodes
+            .iter()
+            .find(|n| n.note_attachment.is_some())
+            .unwrap()
+            .id;
+        let styles = app.documents[index].diagram().preamble.styles.clone();
+        app.show_properties = true;
+        frame(&ctx, &mut app, size, vec![]);
+        let output = frame(&ctx, &mut app, size, vec![]);
+        click(
+            &ctx,
+            &mut app,
+            size,
+            label(&output, "다이어그램 제목·설명").center(),
+        );
+        for _ in 0..5 {
+            frame(&ctx, &mut app, size, vec![]);
+        }
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("diagram-title", diagram_id))));
+        fn replace(ctx: &egui::Context, app: &mut UmlApp, size: egui::Vec2, text: &str) {
+            let modifiers = egui::Modifiers::COMMAND;
+            let time = ctx.input(|i| i.time) + 0.05;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    modifiers,
+                    events: vec![egui::Event::Key {
+                        key: Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            );
+            frame(ctx, app, size, vec![egui::Event::Text(text.into())]);
+            frame(ctx, app, size, vec![]);
+        }
+        replace(&ctx, &mut app, size, "속성에서 수정한 제목");
+        assert_eq!(
+            app.documents[index].diagram().preamble.title,
+            "속성에서 수정한 제목"
+        );
+        app.inspect_element(note_id);
+        frame(&ctx, &mut app, size, vec![]);
+        replace(&ctx, &mut app, size, "속성에서 수정한 노트");
+        let doc = &mut app.documents[index];
+        assert_eq!(
+            doc.diagram()
+                .nodes
+                .iter()
+                .find(|n| n.id == note_id)
+                .unwrap()
+                .name,
+            "속성에서 수정한 노트"
+        );
+        assert_eq!(doc.diagram().preamble.styles, styles);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inspector.puml");
+        doc.save_to(&path).unwrap();
+        let opened = Document::open(&path).unwrap();
+        assert_eq!(opened.diagram().preamble.title, "속성에서 수정한 제목");
+        assert!(
+            opened
+                .diagram()
+                .nodes
+                .iter()
+                .any(|n| n.name == "속성에서 수정한 노트")
+        );
+        assert_eq!(opened.diagram().preamble.styles, styles);
     }
 }

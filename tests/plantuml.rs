@@ -123,11 +123,11 @@ fn syntax_errors_are_located_and_never_change_good_model() {
         "@startuml\nactor A\nA -- Missing\n@enduml",
         "@startuml\n}\n@enduml",
         "@startuml\n!include https://example.com/a\n@enduml",
-        "@startuml\nskinparam foo bar\n@enduml",
+        "@startuml\nskinparam foo\n@enduml",
         "@startuml\nusecase A\nusecase B\nA -- B\n@enduml",
         "@startuml\nactor A\n@enduml\nactor B",
         "@startuml\n/' bad",
-        "@startuml\nactor A #red\n@enduml",
+        "@startuml\nactor A #red garbage\n@enduml",
     ] {
         let before = good.clone();
         let e = plantuml::apply(&mut good, bad).unwrap_err();
@@ -222,7 +222,7 @@ fn export_refuses_unsupported_model_elements_or_relationship_metadata() {
     d.relations[0].source_role = "role".into();
     assert!(plantuml::generate(&d).unwrap_err().contains("역할"));
     d.relations[0].source_role.clear();
-    d.nodes.push(Node::new(NodeKind::Note, Point::default()));
+    d.nodes.push(Node::new(NodeKind::Class, Point::default()));
     assert!(plantuml::generate(&d).unwrap_err().contains("미지원"));
 }
 #[test]
@@ -460,7 +460,7 @@ fn source_dialect_selection_and_export_failure_can_be_discarded() {
     let mut d = plantuml::parse(VEHICLE).unwrap();
     let mut draft = Draft::from_diagram(&d);
     draft.text.push_str("' my draft");
-    d.nodes.push(Node::new(NodeKind::Note, Point::default()));
+    d.nodes.push(Node::new(NodeKind::Class, Point::default()));
     draft.synchronize(&d);
     assert!(draft.dirty() && draft.conflict);
     draft.refresh(&d);

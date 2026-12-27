@@ -201,6 +201,45 @@ pub struct UseCaseSpec {
     pub postconditions: String,
     pub sequences: Vec<Id>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoteSide {
+    Left,
+    #[default]
+    Right,
+    Top,
+    Bottom,
+    Over,
+}
+impl NoteSide {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Over => "over",
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoteAttachment {
+    pub side: NoteSide,
+    pub targets: Vec<Id>,
+    pub after: Option<Id>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preamble {
+    pub document_name: String,
+    pub title: String,
+    pub caption: String,
+    pub header: String,
+    pub footer: String,
+    pub legend: String,
+    /// Style/display statements are preserved verbatim, including unknown settings.
+    pub styles: Vec<String>,
+    pub direction: Option<String>,
+    pub alignments: std::collections::BTreeMap<String, String>,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     /// Stable text identity for PlantUML declarations.
@@ -220,6 +259,10 @@ pub struct Node {
     pub specification: UseCaseSpec,
     #[serde(default)]
     pub boundary: Option<Id>,
+    #[serde(default)]
+    pub note_attachment: Option<NoteAttachment>,
+    #[serde(default)]
+    pub color: Option<String>,
 }
 impl Node {
     pub fn new(kind: NodeKind, pos: Point) -> Self {
@@ -253,6 +296,8 @@ impl Node {
             hide_empty: false,
             specification: UseCaseSpec::default(),
             boundary: None,
+            note_attachment: None,
+            color: None,
         }
     }
     pub fn fit(&mut self) {
@@ -341,7 +386,7 @@ impl RelationKind {
                 Self::Comment,
             ],
             DiagramKind::Sequence => &[],
-            DiagramKind::StateMachine => &[Self::Association],
+            DiagramKind::StateMachine => &[Self::Association, Self::Comment],
         }
     }
     pub fn has_navigation(self) -> bool {
@@ -742,6 +787,8 @@ impl Default for View {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diagram {
+    #[serde(default)]
+    pub preamble: Preamble,
     pub id: Id,
     pub name: String,
     pub kind: DiagramKind,
@@ -756,6 +803,7 @@ impl Diagram {
             id: id(),
             name: name.into(),
             kind,
+            preamble: Preamble::default(),
             nodes: vec![],
             relations: vec![],
             sequence: Sequence::default(),
@@ -778,7 +826,30 @@ impl Diagram {
         Ok(())
     }
     pub fn delete(&mut self, selected: &HashSet<Id>) {
-        self.nodes.retain(|n| !selected.contains(&n.id));
+        let deleted_messages: HashSet<_> = self
+            .sequence
+            .messages
+            .iter()
+            .filter(|m| {
+                selected.contains(&m.id)
+                    || selected.contains(&m.source)
+                    || selected.contains(&m.target)
+            })
+            .map(|m| m.id)
+            .collect();
+        self.nodes.retain(|n| {
+            !selected.contains(&n.id)
+                && n.note_attachment
+                    .as_ref()
+                    .is_none_or(|a| !a.targets.iter().any(|id| selected.contains(id)))
+        });
+        for n in &mut self.nodes {
+            if let Some(a) = &mut n.note_attachment
+                && a.after.is_some_and(|id| deleted_messages.contains(&id))
+            {
+                a.after = None;
+            }
+        }
         for n in &mut self.nodes {
             if n.boundary.is_some_and(|id| selected.contains(&id)) {
                 n.boundary = None;
@@ -829,6 +900,7 @@ impl Workspace {
                     && a.nodes == b.nodes
                     && a.relations == b.relations
                     && a.sequence == b.sequence
+                    && a.preamble == b.preamble
             })
     }
 

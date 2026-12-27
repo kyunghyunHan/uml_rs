@@ -1,6 +1,9 @@
 //! Strict, local-only PlantUML interchange. No rendering or UI dependency.
+pub(crate) mod common;
 mod extended;
+pub mod style;
 use crate::model::*;
+pub(crate) use extended::participant_alias;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -221,9 +224,11 @@ fn lex(source: &str) -> Result<Vec<Vec<Token>>, Error> {
     }
     Ok(lines)
 }
+fn word(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
 fn identifier(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    word(s)
         && !matches!(
             s,
             "actor"
@@ -236,6 +241,15 @@ fn identifier(s: &str) -> bool {
                 | "enum"
                 | "participant"
                 | "state"
+                | "title"
+                | "caption"
+                | "header"
+                | "footer"
+                | "legend"
+                | "skinparam"
+                | "note"
+                | "hide"
+                | "show"
         )
 }
 fn alias(node: &Node) -> String {
@@ -289,44 +303,53 @@ fn quoted(s: &str) -> String {
 
 /// Parse a complete document transactionally. Unsupported syntax is an error.
 pub fn parse(source: &str) -> Result<Diagram, Error> {
-    let lines = lex(source)?;
-    let hinted = source.lines().find_map(|l| match l.trim() {
+    let prepared = common::prepare(source)?;
+    let lines = lex(&prepared.source)?;
+    let hinted = prepared.source.lines().find_map(|l| match l.trim() {
         "' uml-studio diagram: class" => Some(DiagramKind::Class),
         "' uml-studio diagram: sequence" => Some(DiagramKind::Sequence),
         "' uml-studio diagram: state" => Some(DiagramKind::StateMachine),
         _ => None,
     });
-    let inferred = lines
+    let keywords: HashSet<_> = lines
         .iter()
         .filter_map(|l| l.first())
         .filter(|t| !t.quoted)
-        .find_map(|t| match t.text.as_str() {
-            "class" | "interface" | "abstract" | "enum" => Some(DiagramKind::Class),
-            "participant" => Some(DiagramKind::Sequence),
-            "state" | "[*]" => Some(DiagramKind::StateMachine),
-            _ => None,
-        });
-    parse_as(
-        source,
-        hinted.or(inferred).unwrap_or_else(|| {
-            if lines.iter().any(|l| {
-                l.get(1)
-                    .is_some_and(|t| !t.quoted && matches!(t.text.as_str(), "->" | "->>"))
-            }) {
-                DiagramKind::Sequence
-            } else {
-                DiagramKind::UseCase
-            }
-        }),
-    )
+        .map(|t| t.text.as_str())
+        .collect();
+    let inferred = if keywords.contains("usecase") {
+        DiagramKind::UseCase
+    } else if keywords
+        .iter()
+        .any(|s| matches!(*s, "class" | "interface" | "abstract" | "enum"))
+    {
+        DiagramKind::Class
+    } else if keywords.contains("participant") {
+        DiagramKind::Sequence
+    } else if keywords.contains("state") || keywords.contains("[*]") {
+        DiagramKind::StateMachine
+    } else if keywords.contains("rectangle") || keywords.contains("package") {
+        DiagramKind::UseCase
+    } else if lines.iter().any(|l| {
+        l.get(1).is_some_and(|t| {
+            !t.quoted && matches!(t.text.as_str(), "->" | "->>" | "-->" | "<-" | "<<-" | "<--")
+        })
+    }) {
+        DiagramKind::Sequence
+    } else {
+        DiagramKind::UseCase
+    };
+    parse_as(source, hinted.unwrap_or(inferred))
 }
 /// Explicit kind is useful for empty or actor-only sequence documents.
 pub fn parse_as(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
-    let diagram = if kind != DiagramKind::UseCase {
-        extended::parse(source, kind)?
+    let prepared = common::prepare(source)?;
+    let mut diagram = if kind != DiagramKind::UseCase {
+        extended::parse(&prepared.source, kind)?
     } else {
-        parse_usecase(source)?
+        parse_usecase(&prepared.source)?
     };
+    prepared.finish(&mut diagram)?;
     if diagram.nodes.iter().any(|n| {
         [
             n.layout.pos.x,
@@ -388,11 +411,12 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
                     return Err(first.error("대응하는 여는 경계가 없습니다"));
                 }
             }
-            ["actor" | "usecase" | "rectangle" | "package", ..] => {
+            ["actor" | "usecase" | "rectangle" | "package" | "note", ..] => {
                 let kind = match words[0] {
                     "actor" => NodeKind::Actor,
                     "usecase" => NodeKind::UseCase,
                     "rectangle" => NodeKind::Boundary,
+                    "note" => NodeKind::Note,
                     _ => NodeKind::Package,
                 };
                 let container = matches!(kind, NodeKind::Boundary | NodeKind::Package);
@@ -402,7 +426,14 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
                 {
                     return Err(first.error("경계 선언은 {로 끝나야 합니다"));
                 }
-                let body = &tokens[1..end];
+                let mut body = &tokens[1..end];
+                let color = body
+                    .last()
+                    .filter(|t| !t.quoted && t.text.starts_with('#'))
+                    .map(|t| t.text.clone());
+                if color.is_some() {
+                    body = &body[..body.len() - 1];
+                }
                 let (name, symbol) = match body {
                     [name] => (
                         name.text.clone(),
@@ -412,6 +443,14 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
                             name.text.clone()
                         },
                     ),
+                    [symbol, keyword, name]
+                        if keyword.text == "as"
+                            && !keyword.quoted
+                            && name.quoted
+                            && !symbol.quoted =>
+                    {
+                        (name.text.clone(), symbol.text.clone())
+                    }
                     [name, keyword, symbol]
                         if keyword.text == "as" && !keyword.quoted && !symbol.quoted =>
                     {
@@ -433,6 +472,7 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
                 }
                 let mut node = Node::new(kind, Point::default());
                 node.name = name;
+                node.color = color;
                 node.plantuml_alias = Some(symbol.clone());
                 node.boundary = containers.last().copied();
                 aliases.insert(symbol, node.id);
@@ -483,10 +523,11 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
         let mut name = label.to_string();
         let mut navigation = (Navigability::Unspecified, Navigability::Unspecified);
         let kind = match op {
-            "--" | "-->" | "<--" | "<-->" => {
+            ".." => RelationKind::Comment,
+            "--" | "-->" | "<--" | "<-->" | "->" | "<-" => {
                 navigation = match op {
-                    "-->" => (Navigability::Unspecified, Navigability::Navigable),
-                    "<--" => (Navigability::Navigable, Navigability::Unspecified),
+                    "-->" | "->" => (Navigability::Unspecified, Navigability::Navigable),
+                    "<--" | "<-" => (Navigability::Navigable, Navigability::Unspecified),
                     "<-->" => (Navigability::Navigable, Navigability::Navigable),
                     _ => navigation,
                 };
@@ -539,6 +580,7 @@ fn auto_layout(diagram: &mut Diagram) {
             .enumerate()
             .filter(|(_, n)| {
                 n.boundary == parent
+                    && !(parent.is_none() && n.kind == NodeKind::Note)
                     && !(actors_left && parent.is_none() && n.kind == NodeKind::Actor)
             })
             .map(|(i, _)| i)
@@ -590,6 +632,17 @@ fn auto_layout(diagram: &mut Diagram) {
         Point::new(if actors_left { 230. } else { 0. }, 0.),
         actors_left,
     );
+    for (index, note) in diagram
+        .nodes
+        .iter_mut()
+        .filter(|n| n.kind == NodeKind::Note && n.boundary.is_none())
+        .enumerate()
+    {
+        note.layout.pos = Point::new(
+            if actors_left { 270. } else { 40. },
+            size.y + 40. + index as f32 * 190.,
+        );
+    }
     if actors_left {
         let count = diagram
             .nodes
@@ -611,7 +664,21 @@ fn auto_layout(diagram: &mut Diagram) {
 
 /// Generate supported semantics; refuse unrepresentable elements rather than silently drop them.
 pub fn generate(diagram: &Diagram) -> Result<String, String> {
-    let output = generate_model(diagram)?;
+    let code = generate_model(diagram)?;
+    let split = code.find('\n').map(|i| i + 1).unwrap_or(code.len());
+    let mut output = if diagram.preamble.document_name.is_empty() {
+        code[..split].to_string()
+    } else {
+        format!("@startuml {}\n", diagram.preamble.document_name)
+    };
+    if diagram.kind != DiagramKind::UseCase
+        && let Some(direction) = &diagram.preamble.direction
+    {
+        output.push_str(direction);
+        output.push('\n');
+    }
+    common::emit_preamble(&mut output, &diagram.preamble);
+    output.push_str(&code[split..]);
     parse_as(&output, diagram.kind)
         .map_err(|e| format!("이 모델은 지원 문법으로 내보낼 수 없습니다: {e}"))?;
     Ok(output)
@@ -625,7 +692,11 @@ fn generate_model(diagram: &Diagram) -> Result<String, String> {
     for node in &diagram.nodes {
         if !matches!(
             node.kind,
-            NodeKind::Actor | NodeKind::UseCase | NodeKind::Boundary | NodeKind::Package
+            NodeKind::Actor
+                | NodeKind::UseCase
+                | NodeKind::Boundary
+                | NodeKind::Package
+                | NodeKind::Note
         ) {
             return Err(format!(
                 "PlantUML 미지원 요소: {} ({})",
@@ -658,9 +729,22 @@ fn generate_model(diagram: &Diagram) -> Result<String, String> {
             }
         }
     }
-    let mut out = "@startuml\nleft to right direction\n\n".to_string();
-    fn emit(diagram: &Diagram, parent: Option<Id>, depth: usize, out: &mut String) {
+    let mut out = "@startuml\n".to_string();
+    if let Some(direction) = &diagram.preamble.direction {
+        out.push_str(direction);
+        out.push('\n');
+    }
+    out.push('\n');
+    fn emit(
+        diagram: &Diagram,
+        parent: Option<Id>,
+        depth: usize,
+        out: &mut String,
+    ) -> Result<(), String> {
         for node in diagram.nodes.iter().filter(|n| n.boundary == parent) {
+            if node.kind == NodeKind::Note {
+                continue;
+            }
             let keyword = match node.kind {
                 NodeKind::Actor => "actor",
                 NodeKind::UseCase => "usecase",
@@ -669,20 +753,32 @@ fn generate_model(diagram: &Diagram) -> Result<String, String> {
             };
             let container = matches!(node.kind, NodeKind::Boundary | NodeKind::Package);
             out.push_str(&format!(
-                "{}{} {} as {}{}\n",
+                "{}{} {} as {}{}{}\n",
                 "    ".repeat(depth),
                 keyword,
                 quoted(&node.name),
                 alias(node),
+                node.color
+                    .as_ref()
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or_default(),
                 if container { " {" } else { "" }
             ));
             if container {
-                emit(diagram, Some(node.id), depth + 1, out);
+                emit(diagram, Some(node.id), depth + 1, out)?;
                 out.push_str(&format!("{}}}\n", "    ".repeat(depth)));
             }
         }
+        for note in diagram
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Note && n.boundary == parent)
+        {
+            common::emit_note(out, note, diagram)?;
+        }
+        Ok(())
     }
-    emit(diagram, None, 0, &mut out);
+    emit(diagram, None, 0, &mut out)?;
     out.push('\n');
     for r in &diagram.relations {
         if !ids.contains(&r.source) || !ids.contains(&r.target) {
@@ -718,6 +814,7 @@ fn generate_model(diagram: &Diagram) -> Result<String, String> {
                 _ => return Err("탐색 불가(x) PlantUML 내보내기는 아직 지원하지 않습니다".into()),
             },
             RelationKind::Generalization => "--|>",
+            RelationKind::Comment => "..",
             RelationKind::Include | RelationKind::Extend => {
                 label = format!(
                     "<<{}>>{}{}",
@@ -749,30 +846,112 @@ fn generate_model(diagram: &Diagram) -> Result<String, String> {
 /// Existing IDs, layout, specifications, references and relation routing survive.
 pub fn apply(current: &mut Diagram, source: &str) -> Result<(), Error> {
     let mut parsed = parse_as(source, current.kind)?;
+    let fresh_events: HashMap<_, _> = parsed
+        .sequence
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.id, i))
+        .collect();
+    fn names(d: &Diagram) -> HashMap<Id, String> {
+        let mut names: HashMap<_, _> = d.nodes.iter().map(|n| (n.id, alias(n))).collect();
+        names.extend(
+            d.sequence
+                .participants
+                .iter()
+                .map(|p| (p.id, extended::participant_alias(p))),
+        );
+        names
+    }
+    fn attachment_key(n: &Node, names: &HashMap<Id, String>) -> Option<String> {
+        n.note_attachment.as_ref().map(|a| {
+            format!(
+                "{:?}|{:?}",
+                a.side,
+                a.targets
+                    .iter()
+                    .filter_map(|id| names.get(id))
+                    .collect::<Vec<_>>()
+            )
+        })
+    }
+    let new_names = names(&parsed);
+    let old_names = names(current);
+    let reserved_notes: HashSet<_> = current
+        .nodes
+        .iter()
+        .filter(|old| {
+            old.note_attachment.is_some()
+                && parsed.nodes.iter().any(|new| {
+                    new.name == old.name
+                        && attachment_key(new, &new_names) == attachment_key(old, &old_names)
+                })
+        })
+        .map(|old| old.id)
+        .collect();
     let mut mapped = HashMap::new();
     let mut used = HashSet::new();
     for node in &mut parsed.nodes {
-        let found = current
-            .nodes
-            .iter()
-            .find(|old| alias(old) == alias(node) && old.kind == node.kind)
-            .or_else(|| {
-                let mut candidates = current
-                    .nodes
-                    .iter()
-                    .filter(|old| old.kind == node.kind && old.name == node.name);
-                let first = candidates.next();
-                if candidates.next().is_none() {
-                    first
-                } else {
-                    None
-                }
-            });
+        let found = if node.note_attachment.is_some() {
+            let expected = attachment_key(node, &new_names);
+            let candidates: Vec<_> = current
+                .nodes
+                .iter()
+                .filter(|old| {
+                    !used.contains(&old.id)
+                        && old.note_attachment.is_some()
+                        && attachment_key(old, &old_names) == expected
+                })
+                .collect();
+            candidates
+                .iter()
+                .copied()
+                .find(|old| old.name == node.name)
+                .or_else(|| {
+                    if candidates.len() == 1 && !reserved_notes.contains(&candidates[0].id) {
+                        candidates.first().copied()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    let mut same = current.nodes.iter().filter(|old| {
+                        !used.contains(&old.id)
+                            && !reserved_notes.contains(&old.id)
+                            && old.note_attachment.is_some()
+                            && old.name == node.name
+                    });
+                    let first = same.next();
+                    if same.next().is_none() { first } else { None }
+                })
+        } else {
+            current
+                .nodes
+                .iter()
+                .find(|old| alias(old) == alias(node) && old.kind == node.kind)
+                .or_else(|| {
+                    let mut candidates = current
+                        .nodes
+                        .iter()
+                        .filter(|old| old.kind == node.kind && old.name == node.name);
+                    let first = candidates.next();
+                    if candidates.next().is_none() {
+                        first
+                    } else {
+                        None
+                    }
+                })
+        };
         if let Some(old) = found.filter(|old| used.insert(old.id)) {
             mapped.insert(node.id, old.id);
             let mut merged = old.clone();
             merged.name = node.name.clone();
             merged.boundary = node.boundary;
+            merged.color = node.color.clone();
+            if attachment_key(node, &new_names) != attachment_key(old, &old_names) {
+                merged.sizing = SizeMode::Auto;
+            }
+            merged.note_attachment = node.note_attachment.clone();
             if current.kind == DiagramKind::Class {
                 fn merge_members(new: &[Member], old: &[Member]) -> Vec<Member> {
                     let mut used = HashSet::new();
@@ -813,6 +992,11 @@ pub fn apply(current: &mut Diagram, source: &str) -> Result<(), Error> {
         node.boundary = node
             .boundary
             .map(|id| mapped.get(&id).copied().unwrap_or(id));
+        if let Some(a) = &mut node.note_attachment {
+            for target in &mut a.targets {
+                *target = mapped.get(target).copied().unwrap_or(*target);
+            }
+        }
     }
     let mut used_relations = HashSet::new();
     let mut relation_matches = HashMap::new();
@@ -904,13 +1088,35 @@ pub fn apply(current: &mut Diagram, source: &str) -> Result<(), Error> {
                 m.method_ref = old.method_ref;
             }
         }
+        let message_map: HashMap<_, _> = parsed
+            .sequence
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (i, m.id))
+            .collect();
+        // Attachments still refer to fresh parsed IDs; resolve by event order after reconciliation.
+        for node in &mut parsed.nodes {
+            if let Some(a) = &mut node.note_attachment {
+                for target in &mut a.targets {
+                    *target = participant_map.get(target).copied().unwrap_or(*target);
+                }
+                if let Some(after) = a.after
+                    && let Some(index) = fresh_events.get(&after).copied()
+                {
+                    a.after = message_map.get(&index).copied();
+                }
+            }
+        }
         parsed.sequence.activations = current.sequence.activations.clone();
         parsed.sequence.fragments = current.sequence.fragments.clone();
         parsed.sequence.auto_activate = current.sequence.auto_activate;
         parsed.sequence.normalize();
         current.sequence = parsed.sequence;
     }
+    current.preamble = parsed.preamble;
     current.nodes = parsed.nodes;
     current.relations = parsed.relations;
+    common::position_notes(current);
     Ok(())
 }

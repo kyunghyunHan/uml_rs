@@ -1,4 +1,18 @@
-# .puml 전용 전환 보고서
+# .puml 편집 및 공통 문법 호환성 보고서
+
+## 제목 오류 수정과 호환성 확장
+
+기존 파서는 선언·관계 위주로 구현되어 일반 PlantUML의 `title`에서 파일 전체를 거부했다.
+제목을 지우는 대신 UI와 독립적인 공통 선언 파서를 추가했다. 원래 행/열을 유지하면서
+제목·설명·스타일·노트를 내부 모델로 변환하고 네 종류 다이어그램의 Parser/Generator와 연결했다.
+
+- `model::Preamble`은 이름 있는 시작 선언, 제목·caption·header/footer/legend·정렬과 원문 스타일을 저장한다.
+- `plantuml/common.rs`는 단일/블록 공통 선언과 연결 노트를 파싱하고 안전하게 재생성한다.
+- `plantuml/style.rs`는 표시 가능한 색상·제목 크기·선 경로를 해석하고 나머지는 원문 보존 안내를 반환한다.
+- 노트는 실제 편집 가능한 Node이며 대상/메시지 ID를 참조한다. 적용·복사·삭제·수동 배치 시 참조를 유지한다.
+- 그래픽 제목/caption과 노트 내용 편집, 캔버스·SVG·PNG 공통 스타일을 연결했다.
+- 클래스 중첩 package, 암시적 시퀀스 참여자와 역방향 메시지를 추가했다.
+- `example/styled_vehicle_usecase.puml`은 3행 title과 스타일·package·연결/독립 노트가 있는 검토용 차량 설계 초안이다.
 
 ## 완료한 변경
 
@@ -41,7 +55,7 @@ Use Case, Class, 기본 Sequence, 평면 State Machine의 명시된 PlantUML 부
 | --- | --- |
 | `cargo fmt --check` | 성공 |
 | `cargo clippy --all-targets -- -D warnings` | 성공, 경고 없음 |
-| `cargo test` | 110 passed / 0 failed / 0 ignored |
+| `cargo test` | 125 passed / 0 failed / 0 ignored |
 | `cargo build` | 성공 |
 
 CLI에서 네 예제의 `--check`, 한글 경로의 `.puml` 생성·검사, PNG/SVG 출력과 잘못된 출력 확장자·기존 예제 파일 덮어쓰기 거부를 확인했다.
@@ -54,9 +68,15 @@ CLI에서 네 예제의 `--check`, 한글 경로의 `.puml` 생성·검사, PNG/
 잘못된 코드의 기존 모델/파일 보존, 다른 편집기 변경/삭제와 잠금, 탭 독립성,
 덮어쓰기 확인과 모달 배경 차단, 입력 중 저장, 화면 폭별 배치를 검사한다.
 
+공통 문법 통합 테스트 14개와 실제 egui 제목·노트 속성 편집 테스트를 추가했다.
+3행 title, 한글, 여러 줄 본문, 중첩 package, 원문 스타일, 오류 위치·정상 모델 보존,
+Import→Export→Import의 의미, 수동 좌표, 연결 노트 ID·복사·삭제, 암시적/역방향 메시지,
+명령처럼 보이는 클래스 멤버, 실제 SVG/PNG 스타일 출력을 검증한다.
+[스타일 적용 화면](ui/puml-styled.png)은 같은 예제를 헤드리스 egui로 렌더링했다.
+
 ## 남은 항목
 
-전체 PlantUML 언어, 원격 include/전처리기, 스타일·note·역할/다중성,
+전체 PlantUML 언어, 원격 include/전처리기, 모든 스타일 효과·역할/다중성,
 시퀀스 활성/프래그먼트·생성/소멸, 복합 상태는 아직 지원하지 않는다.
 자동 초안 복구와 OS별 파일 대화상자·클립보드·한글 IME 수동 검증은 후속 항목이다.
 배치가 외부 PlantUML 엔진과 동일하다고 주장하지 않는다.

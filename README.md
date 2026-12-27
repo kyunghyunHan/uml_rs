@@ -4,7 +4,7 @@ Rust + egui/eframe로 만든 **`.puml` 전용 텍스트·그래픽 UML 편집기
 AI가 생성한 PlantUML을 열거나 붙여넣고, 소스와 편집 가능한 도형을 함께 수정한 뒤 같은 `.puml` 파일로 저장합니다.
 PlantUML을 이미지로만 가져오는 방식이 아닙니다. Java나 PlantUML 서버, 외부 명령 실행은 필요하지 않습니다.
 
-![소스와 그래픽 분할 화면](docs/ui/puml-split.png)
+![제목·스타일·노트를 적용한 소스와 그래픽 화면](docs/ui/puml-styled.png)
 
 ## 실행
 
@@ -66,7 +66,7 @@ Driver -- Drive
 **전체 PlantUML 문법을 지원하지 않습니다.** 아래 부분집합을 파싱해 편집 가능한 내부 모델로 변환합니다.
 범위 밖 문법은 오류로 알리며 조용히 제거하거나 이미지만 대체하지 않습니다.
 
-공통: `@startuml` / `@enduml`, UTF-8·한글·BOM·LF/CRLF, 빈 줄,
+공통: `@startuml` / `@startuml 문서이름` / `@enduml`, UTF-8·한글·BOM·LF/CRLF, 빈 줄,
 `'`로 시작하는 줄 주석, `/' ... '/` 블록 주석, `"표시 이름" as Alias`, 전방 관계 참조,
 이름의 `\n`과 따옴표 안 실제 줄바꿈, `\"`/`\\` 입력, `<U+XXXX>` 텍스트 이스케이프, `: 관계 이름`.
 한 줄에 한 문장을 쓰고 `{`는 선언 줄 끝, `}`는 별도 줄에 씁니다.
@@ -76,16 +76,26 @@ Alias는 영숫자(한글 포함)/밑줄이며 선언 키워드는 제외합니�
 | 다이어그램 | 요소 | 관계 / 본문 |
 | --- | --- | --- |
 | Use Case | `actor`, `usecase`, `rectangle`, `package`, 중첩 경계·패키지 | 연관 `--`, `-->`, `<--`, `<-->`; include/extend `..>` 또는 `.>` + `<<include>>`/`<<extend>>`, 역방향 `<..`/`<.`; 일반화 `--\|>`/`<\|--` |
-| Class | `class`, `abstract class`, `interface`, `enum` | 속성 `+ name: Type = value`, 메서드 `+ name(args): ReturnType`, `+ - # ~`, `{static}`/`{abstract}`; 연관·의존 `..>`·일반화 `--\|>`/`<\|--`·구현 `..\|>`/`<\|..`·집합 `o--`·합성 `*--` |
-| Sequence | 명시적 `participant`, `actor` | 동기 `->`, 비동기 `->>`, 반환 `-->`, 자기 호출, 메시지 이름·순서 |
+| Class | `class`, `abstract class`, `interface`, `enum`, 중첩 `package` | 속성 `+ name: Type = value`, 메서드 `+ name(args): ReturnType`, `+ - # ~`, `{static}`/`{abstract}`; 연관·의존 `..>`·일반화 `--\|>`/`<\|--`·구현 `..\|>`/`<\|..`·집합 `o--`·합성 `*--` |
+| Sequence | `participant`, `actor`, 메시지에서 암시적으로 생성되는 참여자 | 동기 `->`/`<-`, 비동기 `->>`/`<<-`, 반환 `-->`/`<--`, 자기 호출, 메시지 이름·순서 |
 | State Machine | `state`, `[*]` | 평면 상태, `-->` 전이, 이벤트·가드·액션은 라벨 텍스트로 보존 |
 
 - 연관은 기존 UML 규칙에 따라 Use Case에서 액터↔유스케이스를 연결합니다. include/extend는 유스케이스끼리, 일반화는 같은 종류끼리 연결합니다.
 - 열거형은 한 줄에 단순 리터럴 하나를 지원합니다. 그래픽 속성에도 리터럴 편집기를 제공합니다.
 - 시퀀스 `-->`는 이 부분집합에서 반환으로 해석합니다. 상태 머신은 연결된 시작·종료점 각각 최대 하나를 저장합니다.
 - Use Case/Class/State의 `left to right direction`, `top to bottom direction`을 읽습니다. 배치는 Studio의 격자·경계 배치이며 PlantUML 엔진과 같은 배치를 보장하지 않습니다.
-- 원격/로컬 include, 전처리기·매크로·외부 명령, 스타일·note·축약 도형·역할/다중성·탐색 불가(x), 클래스 패키지, 시퀀스 활성/프래그먼트/생성/소멸, 복합·동시 상태/히스토리 등은 미지원입니다. 새 그래픽 생성 메뉴도 저장 가능한 범위에 맞췄습니다.
+- 원격/로컬 include, 전처리기·매크로·외부 명령, 축약 도형·역할/다중성·탐색 불가(x), 시퀀스 활성/프래그먼트/생성/소멸, 복합·동시 상태/히스토리 등은 미지원입니다. 오류로 안내하며 원문을 지우지 않습니다.
 - 소스는 4 MiB, 배치 주석 포함 파일은 8 MiB까지 읽습니다. 요소·관계는 약 4,096개, Use Case 경계 중첩은 64단계로 제한합니다.
+
+### 제목·노트·스타일
+
+- `title 제목`과 `title` … `end title`, `caption`, 여러 줄 `header`/`footer`/`legend`를 읽고 캔버스와 PNG/SVG에 표시합니다. 헤더·푸터·범례의 left/center/right 정렬도 보존합니다.
+- `note "내용" as N`, `note as N` … `end note`, `note right of Alias` 등 방향별 연결 노트를 지원합니다. 한 줄 `: 내용`, 여러 줄 본문, 한글·줄바꿈·색상과 노트 연결 `N .. Target`을 보존합니다.
+- 시퀀스는 `note over A,B`, `note across`, 메시지 다음 `note left`/`note right`도 지원합니다. 연결 노트는 대상 이동을 따라가고 직접 이동하면 수동 배치로 저장합니다.
+- 속성의 **다이어그램 제목·설명**에서 제목·caption을 수정합니다. 노트는 캔버스에서 선택해 내용을 수정하고, 도구 메뉴에서 추가할 수 있습니다.
+- `skinparam 이름 값`, 블록 `skinparam`, `<style>` 블록과 `hide`/`show`를 원문으로 보관합니다. 그래픽 수정·저장·다시 열기에서도 제거하지 않습니다.
+- 미리보기에는 배경색, 도형별 배경·테두리·글자색, 화살표 색상, 제목 글자 크기, `linetype ortho/polyline`, `hide/show empty members` 등을 적용합니다. `#RGB`, `#RRGGBB`와 기본 색상 이름을 지원합니다.
+- 해석하지 못하는 스타일 설정과 CSS는 **미리보기 안내**에 표시하고 원문으로 다시 저장합니다. PlantUML의 모든 스타일·마크업 효과와 자동 배치를 재현하는 렌더러는 아닙니다. 지원되지 않는 구조 문법은 파싱 오류로 구분합니다.
 
 공식 문법 참고: [Use Case](https://plantuml.com/use-case-diagram), [Class](https://plantuml.com/class-diagram),
 [Sequence](https://plantuml.com/sequence-diagram), [State](https://plantuml.com/state-diagram), [Unicode](https://plantuml.com/unicode).
@@ -95,7 +105,7 @@ Alias는 영숫자(한글 포함)/밑줄이며 선언 키워드는 제외합니�
 [차량 전체 Use Case](example/sdv_vehicle_usecase.puml): Actor 3개·Use Case 13개·Association 18개·시스템 경계 1개.
 **검토용 차량 시스템 설계 초안이며 확정된 자동차 요구사항이 아닙니다.**
 
-[클래스](example/basic_class.puml) · [시퀀스](example/basic_sequence.puml) · [상태 머신](example/basic_state.puml) · [예제 안내](example/README.md).
+[제목·스타일·노트 차량 예제](example/styled_vehicle_usecase.puml) · [클래스](example/basic_class.puml) · [시퀀스](example/basic_sequence.puml) · [상태 머신](example/basic_state.puml) · [예제 안내](example/README.md).
 
 ## 단축키와 CLI
 
@@ -131,6 +141,7 @@ cargo build
 - `app.rs`: 파일 탭, 소스·캔버스·속성, 변경 확인과 이미지 출력
 - `document.rs`: 단일 `.puml` 문서와 저장 기준, 편집 이력
 - `plantuml.rs`, `plantuml/extended.rs`: UI와 분리된 Lexer/Parser/Generator
+- `plantuml/common.rs`, `plantuml/style.rs`: 공통 선언·노트·스타일 보존과 미리보기 해석
 - `source_editor.rs`: 소스 초안, 적용 기준과 충돌
 - `presentation.rs`: `.puml`의 선택적 배치 주석
 - `storage.rs`: UTF-8 파일, 원자적 저장, 변경 충돌과 설정

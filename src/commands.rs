@@ -56,7 +56,11 @@ impl Clipboard {
                 .nodes
                 .iter()
                 .filter(|n| {
-                    n.boundary.is_some_and(|id| selected.contains(&id)) && !selected.contains(&n.id)
+                    (n.boundary.is_some_and(|id| selected.contains(&id))
+                        || n.note_attachment
+                            .as_ref()
+                            .is_some_and(|a| a.targets.iter().all(|id| selected.contains(id))))
+                        && !selected.contains(&n.id)
                 })
                 .map(|n| n.id)
                 .collect();
@@ -212,6 +216,38 @@ impl Clipboard {
                 f.participant_end = f.participant_end.and_then(|p| map.get(&p).copied());
                 s.fragments.push(f);
             }
+            for old in &self.nodes {
+                if old.kind != NodeKind::Note {
+                    continue;
+                }
+                let mut n = old.clone();
+                n.id = id();
+                n.plantuml_alias = None;
+                if let Some(a) = &mut n.note_attachment {
+                    a.targets = a
+                        .targets
+                        .iter()
+                        .filter_map(|id| {
+                            map.get(id)
+                                .copied()
+                                .or_else(|| (self.source_diagram == Some(d.id)).then_some(*id))
+                        })
+                        .collect();
+                    if a.targets.is_empty() {
+                        continue;
+                    }
+                    a.after = a.after.and_then(|id| {
+                        map.get(&id)
+                            .copied()
+                            .or_else(|| (self.source_diagram == Some(d.id)).then_some(id))
+                    });
+                }
+                n.layout.pos.x += 30.;
+                n.layout.pos.y += 30.;
+                n.sizing = SizeMode::Manual;
+                out.insert(n.id);
+                d.nodes.push(n);
+            }
             return out;
         }
         for old in &self.nodes {
@@ -237,7 +273,10 @@ impl Clipboard {
             } else if d.kind == DiagramKind::StateMachine {
                 matches!(
                     old.kind,
-                    NodeKind::State | NodeKind::InitialState | NodeKind::FinalState
+                    NodeKind::State
+                        | NodeKind::InitialState
+                        | NodeKind::FinalState
+                        | NodeKind::Note
                 )
             } else {
                 false
@@ -261,6 +300,21 @@ impl Clipboard {
         for n in &mut d.nodes {
             if out.contains(&n.id) {
                 n.plantuml_alias = None;
+                if let Some(a) = &mut n.note_attachment {
+                    a.targets = a
+                        .targets
+                        .iter()
+                        .filter_map(|id| {
+                            map.get(id)
+                                .copied()
+                                .or_else(|| (self.source_diagram == Some(d.id)).then_some(*id))
+                        })
+                        .collect();
+                    a.after = None;
+                    if a.targets.is_empty() {
+                        n.note_attachment = None;
+                    }
+                }
                 n.boundary = n.boundary.and_then(|old| {
                     map.get(&old)
                         .copied()
@@ -318,6 +372,9 @@ fn descendants(d: &Diagram, roots: &HashSet<Id>) -> HashSet<Id> {
 pub fn move_nodes(d: &mut Diagram, selection: &HashSet<Id>, delta: Point) {
     let moving = descendants(d, selection);
     for n in &mut d.nodes {
+        if n.kind == NodeKind::Note && selection.contains(&n.id) {
+            n.sizing = SizeMode::Manual;
+        }
         if moving.contains(&n.id) {
             n.layout.pos.x += delta.x;
             n.layout.pos.y += delta.y;
@@ -463,6 +520,7 @@ pub fn duplicate_diagram(d: &Diagram) -> Diagram {
     let clip = Clipboard::copy(d, &selection);
     let mut out = Diagram::new(d.kind, format!("{} 복사", d.name));
     clip.paste(&mut out);
+    out.preamble = d.preamble.clone();
     out.sequence.auto_activate = d.sequence.auto_activate;
     out.view = d.view;
     out
