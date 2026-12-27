@@ -165,7 +165,6 @@ impl CanvasState {
         }
     }
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &mut Diagram, tool: &mut Tool) -> bool {
-        crate::plantuml::common::position_notes(d);
         self.scene_cache.reflow_changed(d);
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
@@ -551,7 +550,10 @@ impl CanvasState {
         {
             self.finished_drag = true;
         }
-        let sc = scene::build(d);
+        // Input above may have edited geometry. Refresh only when it changed;
+        // painting must reuse the same cache as hit testing on unchanged frames.
+        self.scene_cache.reflow_changed(d);
+        let sc = self.scene_cache.get(d);
         scene::paint(&sc, &painter, origin, d.view.pan, d.view.zoom);
         let mut hover_reason = None;
         if let Tool::Connect(kind) = *tool {

@@ -186,16 +186,39 @@ fn legacy_path(d: &Diagram, r: &Relation) -> Vec<Point> {
         candidates.push(make(true, n.layout.pos.y - 35.));
         candidates.push(make(true, n.layout.pos.y + n.layout.size.y + 35.));
     }
-    candidates
-        .into_iter()
-        .min_by(|a, b| score(d, r, a).total_cmp(&score(d, r, b)))
+    best_path(candidates, |points, limit| score(d, r, points, limit))
+        .map(|(_, points)| points)
         .unwrap_or_default()
 }
-fn score(d: &Diagram, r: &Relation, pts: &[Point]) -> f32 {
+
+// All routing penalties are nonnegative. Stop scoring a candidate as soon as
+// it cannot beat the best complete score; retain the original first-on-tie order.
+fn best_path(
+    candidates: impl IntoIterator<Item = Vec<Point>>,
+    mut score: impl FnMut(&[Point], f32) -> f32,
+) -> Option<(f32, Vec<Point>)> {
+    let mut best: Option<(f32, Vec<Point>)> = None;
+    for points in candidates {
+        let limit = best.as_ref().map_or(f32::INFINITY, |best| best.0);
+        let cost = score(&points, limit);
+        if best
+            .as_ref()
+            .is_none_or(|best| cost.total_cmp(&best.0).is_lt())
+        {
+            best = Some((cost, points));
+        }
+    }
+    best
+}
+
+fn score(d: &Diagram, r: &Relation, pts: &[Point], limit: f32) -> f32 {
     let mut score = 0.;
     for w in pts.windows(2) {
         let len = (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
         score += len;
+        if score > limit {
+            return score;
+        }
         for n in &d.nodes {
             if n.id == r.source
                 || n.id == r.target
@@ -218,6 +241,9 @@ fn score(d: &Diagram, r: &Relation, pts: &[Point]) -> f32 {
             };
             if hit {
                 score += 100_000.;
+                if score > limit {
+                    return score;
+                }
             }
         }
     }
@@ -363,6 +389,9 @@ fn obstacles(d: &Diagram) -> impl Iterator<Item = &Node> {
         .filter(|n| !matches!(n.kind, NodeKind::Package | NodeKind::Boundary))
 }
 fn route_score(d: &Diagram, r: &Relation, points: &[Point]) -> f32 {
+    route_score_bounded(d, r, points, f32::INFINITY)
+}
+fn route_score_bounded(d: &Diagram, r: &Relation, points: &[Point], limit: f32) -> f32 {
     let mut cost = points.len().saturating_sub(2) as f32 * 40.;
     for w in points.windows(3) {
         let u = Point::new(w[1].x - w[0].x, w[1].y - w[0].y);
@@ -373,6 +402,9 @@ fn route_score(d: &Diagram, r: &Relation, points: &[Point]) -> f32 {
     }
     for (i, w) in points.windows(2).enumerate() {
         cost += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
+        if cost > limit {
+            return cost;
+        }
         for n in obstacles(d) {
             // A limb is inside the actor's selection box. Permit only its
             // horizontal attachment segment, never a shortcut through its label.
@@ -385,6 +417,9 @@ fn route_score(d: &Diagram, r: &Relation, points: &[Point]) -> f32 {
             // The attachment segment must leave its own border without entering it.
             if segment_hits(w[0], w[1], n.layout) {
                 cost += 1_000_000.;
+                if cost > limit {
+                    return cost;
+                }
             }
         }
         // Give overlapping existing relationships a small separation preference.
@@ -396,6 +431,9 @@ fn route_score(d: &Diagram, r: &Relation, points: &[Point]) -> f32 {
                     .any(|p| segment_distance(*p, w[0], w[1]) < 4.)
                 {
                     cost += 25.;
+                    if cost > limit {
+                        return cost;
+                    }
                 }
             }
         }
@@ -459,6 +497,12 @@ fn orthogonal_route(
             n.layout.pos.y + n.layout.size.y + 36. + lane,
         ]);
     }
+    // Grid-aligned diagrams share many rails. Keep the first occurrence so
+    // equal-cost routes keep the same shape without scoring duplicates.
+    let mut seen = std::collections::HashSet::new();
+    xs.retain(|x| seen.insert(x.to_bits()));
+    seen.clear();
+    ys.retain(|y| seen.insert(y.to_bits()));
     for x in xs {
         candidates.push(simplify(vec![
             start,
@@ -479,11 +523,10 @@ fn orthogonal_route(
             end,
         ]));
     }
-    let best = candidates
-        .into_iter()
-        .map(|points| (route_score(d, r, &points), points))
-        .min_by(|x, y| x.0.total_cmp(&y.0))
-        .unwrap();
+    let best = best_path(candidates, |points, limit| {
+        route_score_bounded(d, r, points, limit)
+    })
+    .unwrap();
     let (cost, best) = best;
     if cost < 1_000_000. || !allow_visibility {
         return best;
@@ -956,4 +999,52 @@ pub fn path_obstructions(d: &Diagram, r: &Relation) -> Vec<Id> {
         })
         .map(|n| n.id)
         .collect()
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_scoring_selects_the_same_route_as_exhaustive_scoring() {
+        for seed in 0..24 {
+            let mut d = Diagram::new(DiagramKind::Class, "routing regression");
+            for i in 0..12 {
+                let mut n = Node::new(
+                    NodeKind::Class,
+                    Point::new((i % 4) as f32 * 230., (i / 4) as f32 * 180.),
+                );
+                n.reflow();
+                d.nodes.push(n);
+            }
+            let r = Relation::new(d.nodes[0].id, d.nodes[11].id, RelationKind::Association);
+            let mut other = Relation::new(d.nodes[1].id, d.nodes[10].id, RelationKind::Association);
+            other.waypoints = vec![Point::new(220., 150.), Point::new(500., 150.)];
+            d.relations = vec![r.clone(), other];
+            let start = Point::new(192., 40. + seed as f32);
+            let end = Point::new(690., 400.);
+            let mut candidates = vec![];
+            for i in 0..30 {
+                let rail = i as f32 * 45. - 180.;
+                candidates.push(simplify(orthogonal(start, end, rail, true)));
+                candidates.push(simplify(orthogonal(start, end, rail, false)));
+            }
+            // Include equal-cost candidates to exercise stable tie selection.
+            candidates.extend(candidates.clone());
+            for legacy in [false, true] {
+                let evaluate = |points: &[Point], limit| {
+                    if legacy {
+                        score(&d, &r, points, limit)
+                    } else {
+                        route_score_bounded(&d, &r, points, limit)
+                    }
+                };
+                let exhaustive = candidates
+                    .iter()
+                    .map(|points| (evaluate(points, f32::INFINITY), points.clone()))
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                assert_eq!(best_path(candidates.clone(), evaluate), exhaustive);
+            }
+        }
+    }
 }

@@ -11,10 +11,12 @@ PlantUML을 이미지로만 가져오는 방식이 아닙니다. Java나 PlantUM
 Rust 1.88 이상과 플랫폼 개발 도구가 필요합니다.
 
 ```sh
-cargo run
-cargo run -- example/sdv_vehicle_usecase.puml
-cargo build
+cargo run --release
+cargo run --release -- example/sdv_vehicle_usecase.puml
+cargo build --release
 ```
+
+일상적인 편집에는 최적화된 `--release` 빌드를 권장합니다. 개발용 `cargo run`은 큰 다이어그램에서 느려질 수 있습니다. [성능 측정 결과](docs/performance.md).
 
 macOS는 Xcode Command Line Tools, Linux는 OpenGL·X11/Wayland·xkbcommon 개발 라이브러리와 파일 대화상자용 XDG Desktop Portal이 필요합니다.
 

@@ -1045,12 +1045,14 @@ impl eframe::App for UmlApp {
         }
         self.dialogs(ctx);
         if let Some(doc) = self.documents.get_mut(self.active) {
-            for node in &mut doc.workspace.diagrams[0].nodes {
-                node.reflow();
-            }
             if let Some((id, before)) = before
                 && id == doc.diagram().id
             {
+                for (i, node) in doc.workspace.diagrams[0].nodes.iter_mut().enumerate() {
+                    if before.diagrams[0].nodes.get(i) != Some(node) {
+                        node.reflow();
+                    }
+                }
                 doc.record_frame(before);
             }
             if !ctx.input(|i| i.pointer.primary_down()) && !ctx.wants_keyboard_input() {

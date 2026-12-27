@@ -63,8 +63,19 @@ impl Draft {
         }
     }
     pub fn synchronize(&mut self, diagram: &Diagram) {
-        if self.observed.as_ref() == Some(diagram) {
-            return;
+        if let Some(observed) = &mut self.observed {
+            // Viewport and node geometry are saved separately from PlantUML.
+            // Update them in place so dragging, resizing and zooming do not
+            // generate and parse the same source again.
+            observed.view = diagram.view;
+            for (old, node) in observed.nodes.iter_mut().zip(&diagram.nodes) {
+                if old.id == node.id {
+                    old.layout = node.layout;
+                }
+            }
+            if observed == diagram {
+                return;
+            }
         }
         let generated = plantuml::generate(diagram);
         self.observed = Some(diagram.clone());

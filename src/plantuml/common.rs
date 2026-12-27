@@ -619,6 +619,21 @@ impl Prepared {
     }
 }
 pub(crate) fn position_notes(diagram: &mut Diagram) {
+    for node in &mut diagram.nodes {
+        node.reflow();
+    }
+    position_notes_reflowed(diagram);
+}
+
+/// Position attachments after their targets and notes have their final sizes.
+pub(crate) fn position_notes_reflowed(diagram: &mut Diagram) {
+    if !diagram
+        .nodes
+        .iter()
+        .any(|node| node.sizing != SizeMode::Manual && node.note_attachment.is_some())
+    {
+        return;
+    }
     let mut boxes: HashMap<_, _> = diagram
         .nodes
         .iter()
@@ -629,7 +644,6 @@ pub(crate) fn position_notes(diagram: &mut Diagram) {
     boxes.extend(sequence.participants.iter().map(|(id, rect)| (*id, *rect)));
     let mut count = HashMap::new();
     for node in &mut diagram.nodes {
-        node.reflow();
         if node.sizing == SizeMode::Manual {
             continue;
         }

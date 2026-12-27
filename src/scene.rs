@@ -50,6 +50,9 @@ impl SceneCache {
                 n.reflow();
             }
         }
+        if previous.is_none_or(|old| old.nodes != d.nodes || old.sequence != d.sequence) {
+            crate::plantuml::common::position_notes_reflowed(d);
+        }
     }
 
     pub fn get(&mut self, d: &Diagram) -> std::sync::Arc<Scene> {
