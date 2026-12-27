@@ -1,0 +1,8 @@
+@startuml
+state "대기" as Idle
+state "운행" as Running
+[*] --> Idle
+Idle --> Running : 시동 [배터리 정상] / 시작
+Running --> Idle : 정지
+Idle --> [*] : 종료
+@enduml

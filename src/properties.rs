@@ -2,6 +2,7 @@ use crate::model::*;
 use eframe::egui;
 #[derive(Default)]
 pub struct PropertiesState {
+    pub puml_only: bool,
     pub focus_name: Option<Id>,
     pub open_diagram: Option<Id>,
     pub error: Option<(Id, String)>,
@@ -14,7 +15,7 @@ pub struct Catalog {
     pub sequences: Vec<(Id, String)>,
 }
 impl Catalog {
-    pub fn from_project(p: &Project) -> Self {
+    pub fn from_workspace(p: &Workspace) -> Self {
         Self {
             types: p
                 .diagrams
@@ -193,6 +194,7 @@ pub fn sequence_add(
 ) {
     if crate::palette::sequence_button(ui, "참여자", 0, true).clicked() {
         let p = Participant {
+            plantuml_alias: None,
             type_ref: None,
             id: id(),
             name: format!("참여자 {}", s.participants.len() + 1),
@@ -465,23 +467,47 @@ pub fn properties(
                 n.fit();
             }
 
-            ui.separator();
-            ui.collapsing("속성", |ui| {
-                members_ui(
-                    ui,
-                    &mut n.attributes,
-                    false,
-                    state.quick.entry((n.id, false)).or_default(),
-                )
-            });
-            ui.collapsing("메서드", |ui| {
-                members_ui(
-                    ui,
-                    &mut n.methods,
-                    true,
-                    state.quick.entry((n.id, true)).or_default(),
-                )
-            });
+            if state.puml_only && n.kind == NodeKind::Enumeration {
+                ui.separator();
+                ui.strong("리터럴");
+                let mut remove = None;
+                for (i, member) in n.attributes.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(crate::components::text_input(&mut member.name));
+                        if ui.small_button("삭제").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    n.attributes.remove(i);
+                }
+                if ui.button("리터럴 추가").clicked() {
+                    n.attributes.push(Member {
+                        name: format!("VALUE_{}", n.attributes.len() + 1),
+                        type_name: String::new(),
+                        ..Member::default()
+                    });
+                }
+            } else {
+                ui.separator();
+                ui.collapsing("속성", |ui| {
+                    members_ui(
+                        ui,
+                        &mut n.attributes,
+                        false,
+                        state.quick.entry((n.id, false)).or_default(),
+                    )
+                });
+                ui.collapsing("메서드", |ui| {
+                    members_ui(
+                        ui,
+                        &mut n.methods,
+                        true,
+                        state.quick.entry((n.id, true)).or_default(),
+                    )
+                });
+            }
             n.reflow();
             if n.sizing == SizeMode::Manual
                 && crate::text_layout::class_layout(n, Some(n.layout.size.x)).overflow
@@ -492,7 +518,7 @@ pub fn properties(
                 );
             }
         }
-        if n.kind == NodeKind::UseCase {
+        if n.kind == NodeKind::UseCase && !state.puml_only {
             specification_ui(ui, &mut n.specification, catalog, state);
         }
         n.reflow();
@@ -508,6 +534,9 @@ pub fn properties(
             .selected_text(r.kind.label())
             .show_ui(ui, |ui| {
                 for &kind in RelationKind::allowed(d.kind) {
+                    if state.puml_only && kind == RelationKind::Comment {
+                        continue;
+                    }
                     if crate::palette::relation_option(
                         ui,
                         kind.label(),
@@ -518,11 +547,19 @@ pub fn properties(
                     .clicked()
                     {
                         r.kind = kind;
+                        if state.puml_only && kind != RelationKind::Association {
+                            r.source_navigation = Navigability::Unspecified;
+                            r.target_navigation = Navigability::Unspecified;
+                        }
                         ui.close();
                     }
                 }
             });
-        let (snav, tnav) = (r.source_navigation, r.target_navigation);
+        let (snav, tnav) = if d.kind == DiagramKind::StateMachine {
+            (Navigability::Unspecified, Navigability::Navigable)
+        } else {
+            (r.source_navigation, r.target_navigation)
+        };
         let preview = crate::scene::relation_preview(r.kind, snav, tnav);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.), egui::Sense::hover());
@@ -582,7 +619,10 @@ pub fn properties(
                     }
                 });
         }
-        if d.kind == DiagramKind::Class && r.kind.has_navigation() {
+        if d.kind == DiagramKind::Class
+            && r.kind.has_navigation()
+            && (!state.puml_only || r.kind == RelationKind::Association)
+        {
             crate::components::section(ui, "탐색 방향");
             ui.menu_button("방향 프리셋", |ui| {
                 for preset in NavigationPreset::ALL {
@@ -604,24 +644,34 @@ pub fn properties(
                 ui,
                 "시작 끝 탐색 상태",
                 &mut r.source_navigation,
-                &Navigability::ALL,
+                if state.puml_only {
+                    &Navigability::ALL[..2]
+                } else {
+                    &Navigability::ALL
+                },
                 |n| n.label().into(),
             );
             enum_combo(
                 ui,
                 "도착 끝 탐색 상태",
                 &mut r.target_navigation,
-                &Navigability::ALL,
+                if state.puml_only {
+                    &Navigability::ALL[..2]
+                } else {
+                    &Navigability::ALL
+                },
                 |n| n.label().into(),
             );
             ui.small("미지정은 표시하지 않습니다. 탐색 불가는 x로 명시합니다. 다이아몬드는 전체(시작) 쪽에 유지됩니다.");
         }
-        ui.collapsing("역할 · 다중성", |ui| {
-            field(ui, "시작 역할", &mut r.source_role);
-            multiplicity_field(ui, "시작 다중성", &mut r.source_multiplicity);
-            field(ui, "도착 역할", &mut r.target_role);
-            multiplicity_field(ui, "도착 다중성", &mut r.target_multiplicity);
-        });
+        if !state.puml_only {
+            ui.collapsing("역할 · 다중성", |ui| {
+                field(ui, "시작 역할", &mut r.source_role);
+                multiplicity_field(ui, "시작 다중성", &mut r.source_multiplicity);
+                field(ui, "도착 역할", &mut r.target_role);
+                multiplicity_field(ui, "도착 다중성", &mut r.target_multiplicity);
+            });
+        }
         crate::components::section(ui, "경로");
         enum_combo(
             ui,
@@ -761,7 +811,9 @@ pub fn properties(
             if p.type_ref.is_some() {
                 ui.small("연결 타입의 이름을 사용합니다. 직접 수정하려면 연결을 해제하세요.");
             }
-            type_combo(ui, &mut p.type_ref, catalog);
+            if !state.puml_only {
+                type_combo(ui, &mut p.type_ref, catalog);
+            }
             ui.checkbox(&mut p.actor, "액터 형태");
             let mut swap = None;
             ui.horizontal_wrapped(|ui| {
@@ -796,14 +848,20 @@ pub fn properties(
                 .iter()
                 .find(|p| p.id == m.target)
                 .and_then(|p| p.type_ref);
-            method_combo(ui, &mut m.method_ref, target_type, catalog);
+            if !state.puml_only {
+                method_combo(ui, &mut m.method_ref, target_type, catalog);
+            }
             participant_combo(ui, "발신", &mut m.source, &s.participants);
             participant_combo(ui, "수신", &mut m.target, &s.participants);
             enum_combo(
                 ui,
                 "메시지 종류",
                 &mut m.kind,
-                &MessageKind::ALL,
+                if state.puml_only {
+                    &MessageKind::ALL[..3]
+                } else {
+                    &MessageKind::ALL
+                },
                 |k| k.label().into(),
             );
             let mut swap = None;

@@ -4,7 +4,7 @@ use uml_studio::{
     model::*,
     palette, routing,
     scene::{self, Primitive},
-    storage, validation,
+    validation,
 };
 
 fn node(name: &str, x: f32, y: f32) -> Node {
@@ -35,56 +35,6 @@ fn on_border(p: Point, r: Layout) -> bool {
             || (p.x - r.pos.x - r.size.x).abs() < 0.01
             || (p.y - r.pos.y).abs() < 0.01
             || (p.y - r.pos.y - r.size.y).abs() < 0.01)
-}
-
-#[test]
-fn v1_and_v2_navigation_migrate_without_turning_false_into_non_navigable() {
-    let dir = tempfile::tempdir().unwrap();
-    for version in [1, 2] {
-        for old in [false, true] {
-            let (d, r) = diagram(400., 80.);
-            let mut p = Project::new("legacy", DiagramKind::Class, "old");
-            p.diagrams[0] = d;
-            p.diagrams[0].relations.push(r.clone());
-            let mut value = serde_json::to_value(p).unwrap();
-            value["format_version"] = version.into();
-            let fields = value["diagrams"][0]["relations"][0]
-                .as_object_mut()
-                .unwrap();
-            for key in [
-                "source_navigation",
-                "target_navigation",
-                "route_mode",
-                "source_port",
-                "target_port",
-            ] {
-                fields.remove(key);
-            }
-            fields.insert("navigable".into(), old.into());
-            let path = dir.path().join("legacy.umlproj");
-            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-            let p = storage::load(&path).unwrap();
-            let loaded = &p.diagrams[0].relations[0];
-            assert_eq!(p.format_version, 3);
-            assert_eq!(loaded.id, r.id);
-            assert_eq!(loaded.source_navigation, Navigability::Unspecified);
-            assert_eq!(
-                loaded.target_navigation,
-                if old {
-                    Navigability::Navigable
-                } else {
-                    Navigability::Unspecified
-                }
-            );
-            storage::save(&path, &p).unwrap();
-            assert_eq!(storage::load(&path).unwrap(), p);
-            assert!(
-                !std::fs::read_to_string(path)
-                    .unwrap()
-                    .contains("\"navigable\"")
-            );
-        }
-    }
 }
 
 #[test]
@@ -231,7 +181,7 @@ fn automatic_straight_and_orthogonal_routes_handle_geometry_and_obstacles_withou
 }
 
 #[test]
-fn manual_routes_reverse_with_all_end_metadata_and_survive_modes_history_and_storage() {
+fn manual_routes_reverse_with_all_end_metadata_and_survive_modes_and_history() {
     let (mut d, mut r) = diagram(650., 300.);
     r.source_role = "owner".into();
     r.target_role = "parts".into();
@@ -285,7 +235,7 @@ fn manual_routes_reverse_with_all_end_metadata_and_survive_modes_history_and_sto
         routing::path(&d, &commands::reversed_relation(&d, &bent)),
         expected
     );
-    let mut p = Project::new("history", DiagramKind::Class, "test");
+    let mut p = Workspace::new("history", DiagramKind::Class, "test");
     p.diagrams[0] = d;
     let before = p.clone();
     p.diagrams[0].update_relation(reversed).unwrap();
@@ -296,14 +246,9 @@ fn manual_routes_reverse_with_all_end_metadata_and_survive_modes_history_and_sto
     assert_eq!(p, before);
     history.redo(&mut p);
     assert_eq!(p, after);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("v3.umlproj");
-    storage::save(&path, &p).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), p);
+
     for mode in RouteMode::ALL {
         p.diagrams[0].relations[0].route_mode = mode;
-        storage::save(&path, &p).unwrap();
-        assert_eq!(storage::load(&path).unwrap(), p);
     }
 }
 
@@ -337,7 +282,7 @@ fn multiplicity_syntax_ranges_and_composition_owner_are_validated_on_create_and_
     r.source_multiplicity = "2".into();
     assert!(d.update_relation(r.clone()).is_err());
     assert_eq!(d, before);
-    let mut p = Project::new("bad", DiagramKind::Class, "test");
+    let mut p = Workspace::new("bad", DiagramKind::Class, "test");
     p.diagrams[0] = d;
     p.diagrams[0].relations[0] = r;
     assert!(

@@ -7,8 +7,8 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
     let result = f();
     (result, start.elapsed().as_secs_f64() * 1000.)
 }
-fn fixture(nodes: usize, edges: usize) -> Project {
-    let mut p = Project::new("성능 측정", DiagramKind::Class, "Grid");
+fn fixture(nodes: usize, edges: usize) -> Workspace {
+    let mut p = Workspace::new("성능 측정", DiagramKind::Class, "Grid");
     let cols = (nodes as f32).sqrt().ceil() as usize;
     let d = &mut p.diagrams[0];
     for i in 0..nodes {
@@ -54,8 +54,9 @@ fn main() {
         ("Stress", 1000, 1500),
     ] {
         let mut p = fixture(nodes, edges);
-        let path = out.join(format!("{size}.umlproj"));
-        let (_, save) = timed(|| storage::save(&path, &p).unwrap());
+        let path = out.join(format!("{size}.puml"));
+        let source = uml_studio::plantuml::generate(&p.diagrams[0]).unwrap();
+        let (_, save) = timed(|| storage::save(&path, &source, &p.diagrams[0], None).unwrap());
         let (_, load) = timed(|| storage::load(&path).unwrap());
         let (drawing, layout) = timed(|| scene::build(&p.diagrams[0]));
         let (_, routes) = timed(|| {
@@ -86,7 +87,7 @@ fn main() {
         });
         let ctx = egui::Context::default();
         let mut app = UmlApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
-        app.project = Some(p);
+        app.set_diagram(p.diagrams.remove(0));
         let mut frame = eframe::Frame::_new_kittest();
         let mut tick = 0;
         let mut run = |app: &mut UmlApp| {
@@ -114,16 +115,13 @@ fn main() {
         });
         let (_, drag) = timed(|| {
             for _ in 0..5 {
-                app.project.as_mut().unwrap().diagrams[0].nodes[0]
-                    .layout
-                    .pos
-                    .x += 1.;
+                app.documents[0].workspace.diagrams[0].nodes[0].layout.pos.x += 1.;
                 run(&mut app);
             }
         });
         let (_, zoom) = timed(|| {
             for _ in 0..5 {
-                app.project.as_mut().unwrap().diagrams[0].view.zoom += 0.05;
+                app.documents[0].workspace.diagrams[0].view.zoom += 0.05;
                 run(&mut app);
             }
         });

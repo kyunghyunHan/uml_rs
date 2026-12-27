@@ -39,6 +39,11 @@ pub fn connection_start(d: &Diagram, source: Id, kind: RelationKind) -> Result<(
             .into());
         }
     }
+    if d.kind == DiagramKind::StateMachine
+        && !matches!(node.kind, NodeKind::State | NodeKind::InitialState)
+    {
+        return Err("시작 대상으로 일반 상태 또는 시작 상태를 선택하세요".into());
+    }
     if d.kind == DiagramKind::UseCase {
         let allowed = match kind {
             RelationKind::Include | RelationKind::Extend => node.kind == NodeKind::UseCase,
@@ -201,6 +206,16 @@ fn relation_endpoints(d: &Diagram, candidate: &Relation) -> Result<(), String> {
                 return Err("구현은 구현 클래스에서 인터페이스 방향으로 연결하세요".into());
             }
         }
+        DiagramKind::StateMachine => {
+            if k != RelationKind::Association
+                || candidate.source_navigation != Navigability::Unspecified
+                || candidate.target_navigation == Navigability::NonNavigable
+                || !matches!(a.kind, NodeKind::State | NodeKind::InitialState)
+                || !matches!(b.kind, NodeKind::State | NodeKind::FinalState)
+            {
+                return Err("상태 전이는 시작/일반 상태에서 일반/종료 상태로 연결하세요".into());
+            }
+        }
         DiagramKind::Sequence => return Err("시퀀스에서는 메시지를 추가하세요".into()),
     }
     if matches!(k, RelationKind::Generalization | RelationKind::Realization) && a.id == b.id {
@@ -235,7 +250,7 @@ fn relation_endpoints(d: &Diagram, candidate: &Relation) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn project_diagnostics(p: &Project) -> Vec<Diagnostic> {
+pub fn workspace_diagnostics(p: &Workspace) -> Vec<Diagnostic> {
     let mut out = vec![];
     let nodes: HashMap<_, _> = p
         .diagrams
@@ -269,9 +284,17 @@ pub fn project_diagnostics(p: &Project) -> Vec<Diagnostic> {
                 }
                 DiagramKind::UseCase => matches!(
                     n.kind,
-                    NodeKind::Actor | NodeKind::UseCase | NodeKind::Boundary | NodeKind::Note
+                    NodeKind::Actor
+                        | NodeKind::UseCase
+                        | NodeKind::Boundary
+                        | NodeKind::Package
+                        | NodeKind::Note
                 ),
                 DiagramKind::Sequence => false,
+                DiagramKind::StateMachine => matches!(
+                    n.kind,
+                    NodeKind::State | NodeKind::InitialState | NodeKind::FinalState
+                ),
             };
             if !allowed {
                 issue(

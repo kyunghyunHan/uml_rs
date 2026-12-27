@@ -3,7 +3,7 @@ name = "uml-studio"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A local UML desktop editor for use case, class, and sequence diagrams"
+description = "A PlantUML-first desktop editor with synchronized source and visual diagrams"
 repository = "https://github.com/kyunghyunHan/uml_rs"
 readme = "README.md"
 

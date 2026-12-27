@@ -27,7 +27,10 @@ pub fn anchor(n: &Node, toward: Point) -> Point {
         }
         return if dx >= 0. { b } else { a };
     }
-    if n.kind == NodeKind::UseCase {
+    if matches!(
+        n.kind,
+        NodeKind::UseCase | NodeKind::InitialState | NodeKind::FinalState
+    ) {
         let t = 1.
             / ((dx / (r.size.x / 2.)).powi(2) + (dy / (r.size.y / 2.)).powi(2))
                 .sqrt()

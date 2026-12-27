@@ -2,7 +2,6 @@ pub mod app;
 pub mod canvas;
 pub mod commands;
 pub mod components;
-pub mod migration;
 pub mod model;
 pub mod references;
 pub mod routing;
@@ -17,3 +16,8 @@ pub mod demo;
 pub mod export;
 pub mod palette;
 pub mod properties;
+
+pub mod document;
+pub mod plantuml;
+pub mod presentation;
+pub mod source_editor;

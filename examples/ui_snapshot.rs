@@ -31,52 +31,18 @@ fn main() {
     if args.iter().any(|a| a == "--dark") {
         uml_studio::theme::apply_mode(&ctx, true);
     }
-    let mut p = if args.iter().any(|a| a == "--relations") {
-        uml_studio::demo::relationship_review_project()
-    } else {
-        uml_studio::demo::review_project()
-    };
-    let len = p.diagrams.len();
-    p.diagrams.rotate_left(index % len);
-    let selected = if args.iter().any(|a| a == "--relations") {
-        p.diagrams[0].relations.get(3).map(|r| r.id)
-    } else if args.iter().any(|a| a == "--relation-inspector") {
-        p.diagrams[0].relations.first().map(|r| r.id)
-    } else {
-        match index % 3 {
-            0 => p.diagrams[0]
-                .nodes
-                .iter()
-                .find(|n| n.kind == uml_studio::model::NodeKind::UseCase)
-                .map(|n| n.id),
-            1 => p.diagrams[0]
-                .nodes
-                .iter()
-                .find(|n| n.is_classifier())
-                .map(|n| n.id),
-            _ => p.diagrams[0].sequence.fragments.first().map(|f| f.id),
-        }
-    };
-    if args.iter().any(|a| a == "--long-names") {
-        for d in &mut p.diagrams {
-            d.name = format!("{} · 긴 다이어그램 이름과 상세 설계 검토", d.name);
-        }
-    }
-    let tab_elements: Vec<_> = p
-        .diagrams
-        .iter()
-        .filter_map(|d| {
-            d.nodes
-                .first()
-                .map(|n| n.id)
-                .or_else(|| d.sequence.participants.first().map(|n| n.id))
-        })
-        .collect();
-    app.project = Some(p);
-    for id in tab_elements {
-        app.inspect_element(id);
-    }
-    if let Some(id) = selected {
+    let examples = [
+        include_str!("../example/sdv_vehicle_usecase.puml"),
+        include_str!("../example/basic_class.puml"),
+        include_str!("../example/basic_sequence.puml"),
+        include_str!("../example/basic_state.puml"),
+    ];
+    let diagram = uml_studio::plantuml::parse(examples[index % examples.len()]).unwrap();
+    let selected = diagram.nodes.first().map(|n| n.id);
+    app.set_diagram(diagram);
+    if args.iter().any(|a| a == "--inspector")
+        && let Some(id) = selected
+    {
         app.inspect_element(id);
     }
     let mut frame = eframe::Frame::_new_kittest();

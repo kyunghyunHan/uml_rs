@@ -13,7 +13,7 @@ pub fn diagram_icon(p: &egui::Painter, center: egui::Pos2, kind: DiagramKind, co
                 stroke,
             });
         }
-        DiagramKind::Class => {
+        DiagramKind::Class | DiagramKind::StateMachine => {
             let rect = Rect::from_center_size(center, egui::vec2(13., 14.));
             p.rect_stroke(rect, 1., stroke, egui::StrokeKind::Inside);
             for y in [-2., 2.] {

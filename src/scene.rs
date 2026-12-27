@@ -426,7 +426,11 @@ pub fn build(d: &Diagram) -> Scene {
             r.id,
             r.kind,
             r.source_navigation,
-            r.target_navigation,
+            if d.kind == DiagramKind::StateMachine {
+                Navigability::Navigable
+            } else {
+                r.target_navigation
+            },
             pts,
         );
         let end = *pts.last().unwrap();
@@ -495,6 +499,68 @@ pub fn build(d: &Diagram) -> Scene {
         s.boxes.insert(n.id, r);
         match n.kind {
             NodeKind::Actor => actor(&mut s, n.id, r, &n.name),
+            NodeKind::InitialState | NodeKind::FinalState => {
+                if n.kind == NodeKind::FinalState {
+                    s.push(n.id, Primitive::Ellipse(r));
+                }
+                let radius = if n.kind == NodeKind::FinalState {
+                    0.3
+                } else {
+                    0.48
+                };
+                let center = r.center();
+                let points = (0..32)
+                    .map(|i| {
+                        let angle = i as f32 * std::f32::consts::TAU / 32.;
+                        Point::new(
+                            center.x + angle.cos() * r.size.x * radius,
+                            center.y + angle.sin() * r.size.y * radius,
+                        )
+                    })
+                    .collect();
+                s.push(
+                    n.id,
+                    Primitive::Path {
+                        points,
+                        dash: false,
+                        closed: true,
+                        fill: 2,
+                    },
+                );
+            }
+            NodeKind::State => {
+                let radius = 12_f32.min(r.size.x / 2.).min(r.size.y / 2.);
+                let mut points = Vec::new();
+                for (cx, cy, start) in [
+                    (x + r.size.x - radius, y + radius, -90.),
+                    (x + r.size.x - radius, y + r.size.y - radius, 0.),
+                    (x + radius, y + r.size.y - radius, 90.),
+                    (x + radius, y + radius, 180.),
+                ] {
+                    for i in 0..=6 {
+                        let angle = (start + i as f32 * 15.).to_radians();
+                        points.push(Point::new(
+                            cx + radius * angle.cos(),
+                            cy + radius * angle.sin(),
+                        ));
+                    }
+                }
+                s.push(
+                    n.id,
+                    Primitive::Path {
+                        points,
+                        dash: false,
+                        closed: true,
+                        fill: 1,
+                    },
+                );
+                for (i, line) in crate::text_layout::wrap(&n.name, 15., r.size.x - 20.)
+                    .iter()
+                    .enumerate()
+                {
+                    s.text(n.id, x + 10., y + 20. + i as f32 * 23., line, 15.);
+                }
+            }
             NodeKind::UseCase => {
                 s.push(n.id, Primitive::Ellipse(r));
                 let lines = crate::text_layout::wrap(&n.name, 15., r.size.x * 0.72);

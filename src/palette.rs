@@ -2,6 +2,9 @@ use crate::{canvas::Tool, model::*};
 use eframe::egui::{self, Align2, Color32, FontId, Sense, Stroke};
 pub fn relation_label(diagram: DiagramKind, kind: RelationKind) -> String {
     let targets = match (diagram, kind) {
+        (DiagramKind::StateMachine, RelationKind::Association) => {
+            return "전이: 시작/상태 → 상태/종료".into();
+        }
         (DiagramKind::UseCase, RelationKind::Association) => "액터 ↔ 유스케이스",
         (_, RelationKind::Include | RelationKind::Extend) => "유스케이스 → 유스케이스",
         (DiagramKind::UseCase, RelationKind::Generalization) => "액터끼리 또는 유스케이스끼리",
@@ -221,7 +224,11 @@ pub fn relation_choices(diagram: DiagramKind) -> Vec<RelationChoice> {
         } else {
             choices.push(RelationChoice {
                 kind,
-                preset: NavigationPreset::Unspecified,
+                preset: if diagram == DiagramKind::StateMachine {
+                    NavigationPreset::Forward
+                } else {
+                    NavigationPreset::Unspecified
+                },
                 label: relation_label(diagram, kind),
             });
         }

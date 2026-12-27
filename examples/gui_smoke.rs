@@ -1,6 +1,6 @@
 //! Native renderer smoke test. Screenshot is for UI inspection, never diagram export.
 use eframe::egui;
-use uml_studio::app::{UmlApp, example_project};
+use uml_studio::app::UmlApp;
 struct Smoke {
     app: UmlApp,
     frames: usize,
@@ -32,7 +32,7 @@ impl eframe::App for Smoke {
                 image.width(),
                 image.height()
             );
-            self.app.project = None;
+            self.app.documents.clear();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -58,7 +58,6 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_else(|| "/tmp/uml-studio-gui.png".into());
     let index: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
     let small = args.iter().any(|a| a == "--small");
-    let review = args.iter().any(|a| a == "--review");
     eframe::run_native(
         "UML Studio · GUI smoke",
         eframe::NativeOptions {
@@ -74,14 +73,16 @@ fn main() -> eframe::Result<()> {
             if args.iter().any(|a| a == "--dark") {
                 uml_studio::theme::apply_mode(&cc.egui_ctx, true);
             }
-            let mut p = if review {
-                uml_studio::demo::review_project()
-            } else {
-                example_project()
-            };
-            let len = p.diagrams.len();
-            p.diagrams.rotate_left(index % len);
-            app.project = Some(p);
+            let examples = [
+                include_str!("../example/sdv_vehicle_usecase.puml"),
+                include_str!("../example/basic_class.puml"),
+                include_str!("../example/basic_sequence.puml"),
+                include_str!("../example/basic_state.puml"),
+            ];
+            app.set_diagram(
+                uml_studio::plantuml::parse(examples[index % examples.len()])
+                    .expect("bundled PlantUML"),
+            );
             Ok(Box::new(Smoke {
                 app,
                 frames: 0,

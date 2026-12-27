@@ -9,7 +9,7 @@ fi
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
 arch="$(uname -m)"
 out="$(pwd)/dist"
-app="$out/UML Studio.app"
+app="$out/PlantUML Studio.app"
 cargo build --release --locked
 python3 scripts/collect-licenses.py "$out/ThirdPartyLicenses"
 cargo run --release --locked --example app_icon -- "$out/UmlStudio.iconset"
@@ -19,13 +19,13 @@ cp target/release/uml-studio "$app/Contents/MacOS/uml-studio"
 cp -R "$out/ThirdPartyLicenses" "$app/Contents/Resources/"
 cp assets/NanumGothic-OFL.txt "$app/Contents/Resources/"
 cp docs/dependency-licenses.csv docs/third-party-notices.md "$app/Contents/Resources/"
-cp -R examples/review.umlproj "$app/Contents/Resources/"
+cp -R example "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>UML Studio</string>
-<key>CFBundleDisplayName</key><string>UML Studio</string>
+<key>CFBundleName</key><string>PlantUML Studio</string>
+<key>CFBundleDisplayName</key><string>PlantUML Studio</string>
 <key>CFBundleIdentifier</key><string>io.github.kyunghyunHan.uml-studio</string>
 <key>CFBundleExecutable</key><string>uml-studio</string>
 <key>CFBundleIconFile</key><string>UmlStudio</string>

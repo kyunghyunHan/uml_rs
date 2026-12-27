@@ -6,13 +6,13 @@ pub const ICON_SIZE: f32 = 26.;
 pub const GAP: f32 = 8.;
 pub const TEXT: Color32 = Color32::from_rgb(48, 57, 71);
 pub const MUTED: Color32 = Color32::from_rgb(111, 121, 136);
-pub const PANEL: Color32 = Color32::from_rgb(244, 246, 249);
+pub const PANEL: Color32 = Color32::from_rgb(245, 248, 251);
 pub const CANVAS: Color32 = Color32::from_rgb(251, 252, 254);
 pub const BORDER: Color32 = Color32::from_rgb(221, 226, 233);
 pub const HOVER: Color32 = Color32::from_rgb(232, 237, 244);
-pub const BLUE: Color32 = Color32::from_rgb(55, 105, 195);
-pub const BLUE_LIGHT: Color32 = Color32::from_rgb(225, 236, 253);
-pub const BLUE_TEXT: Color32 = Color32::from_rgb(35, 76, 145);
+pub const BLUE: Color32 = Color32::from_rgb(22, 126, 143);
+pub const BLUE_LIGHT: Color32 = Color32::from_rgb(224, 242, 244);
+pub const BLUE_TEXT: Color32 = Color32::from_rgb(15, 103, 120);
 pub const ERROR: Color32 = Color32::from_rgb(174, 57, 57);
 
 pub fn apply(ctx: &egui::Context) {

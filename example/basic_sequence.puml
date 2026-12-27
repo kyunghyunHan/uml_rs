@@ -1,0 +1,7 @@
+@startuml
+actor "운전자" as Driver
+participant "차량" as Vehicle
+Driver -> Vehicle : 시동 요청
+Vehicle ->> Vehicle : 상태 확인
+Vehicle --> Driver : 결과 안내
+@enduml

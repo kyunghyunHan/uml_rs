@@ -2,8 +2,8 @@
 use crate::model::*;
 
 /// Review fixture for endpoint decorations and routes; also used by export checks.
-pub fn relationship_review_project() -> Project {
-    let mut p = Project::new(
+pub fn relationship_review_workspace() -> Workspace {
+    let mut p = Workspace::new(
         "클래스 관계 · 방향과 경로",
         DiagramKind::Class,
         "관계 표기 검토",
@@ -130,8 +130,8 @@ pub fn relationship_review_project() -> Project {
     d.relations.push(parallel);
     p
 }
-pub fn review_project() -> Project {
-    let mut p = crate::app::example_project();
+pub fn review_workspace() -> Workspace {
+    let mut p = crate::app::example_workspace();
     p.name = "정렬 프로그램 · 개선 검증".into();
     let class = &mut p.diagrams[1];
     class.nodes[0].name = "정렬 요청을 처리하는 SortService".into();
@@ -181,24 +181,28 @@ pub fn review_project() -> Project {
     let seq = &mut p.diagrams[2];
     seq.name = "정렬 실행 · 중첩과 생성/소멸".into();
     let user = Participant {
+        plantuml_alias: None,
         id: id(),
         name: "사용자".into(),
         actor: true,
         type_ref: None,
     };
     let svc = Participant {
+        plantuml_alias: None,
         id: id(),
         name: String::new(),
         actor: false,
         type_ref: Some(service),
     };
     let pol = Participant {
+        plantuml_alias: None,
         id: id(),
         name: String::new(),
         actor: false,
         type_ref: Some(policy),
     };
     let buf = Participant {
+        plantuml_alias: None,
         id: id(),
         name: String::new(),
         actor: false,

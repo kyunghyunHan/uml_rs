@@ -2,8 +2,8 @@ use crate::model::*;
 use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
+    undo: Vec<Workspace>,
+    redo: Vec<Workspace>,
 }
 impl History {
     pub fn can_undo(&self) -> bool {
@@ -12,7 +12,7 @@ impl History {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
-    pub fn record(&mut self, before: Project, after: &Project) {
+    pub fn record(&mut self, before: Workspace, after: &Workspace) {
         if !before.content_eq(after) {
             self.undo.push(before);
             if self.undo.len() > 100 {
@@ -21,20 +21,20 @@ impl History {
             self.redo.clear();
         }
     }
-    pub fn undo(&mut self, p: &mut Project) {
+    pub fn undo(&mut self, p: &mut Workspace) {
         if let Some(mut old) = self.undo.pop() {
             preserve_views(p, &mut old);
             self.redo.push(std::mem::replace(p, old));
         }
     }
-    pub fn redo(&mut self, p: &mut Project) {
+    pub fn redo(&mut self, p: &mut Workspace) {
         if let Some(mut new) = self.redo.pop() {
             preserve_views(p, &mut new);
             self.undo.push(std::mem::replace(p, new));
         }
     }
 }
-fn preserve_views(current: &Project, target: &mut Project) {
+fn preserve_views(current: &Workspace, target: &mut Workspace) {
     for d in &mut target.diagrams {
         if let Some(old) = current.diagrams.iter().find(|a| a.id == d.id) {
             d.view = old.view;
@@ -179,6 +179,7 @@ impl Clipboard {
             let s = &mut d.sequence;
             for old in &self.sequence.participants {
                 let mut p = old.clone();
+                p.plantuml_alias = None;
                 p.id = id();
                 map.insert(old.id, p.id);
                 out.insert(p.id);
@@ -227,7 +228,16 @@ impl Clipboard {
             } else if d.kind == DiagramKind::UseCase {
                 matches!(
                     old.kind,
-                    NodeKind::Actor | NodeKind::UseCase | NodeKind::Boundary | NodeKind::Note
+                    NodeKind::Actor
+                        | NodeKind::UseCase
+                        | NodeKind::Boundary
+                        | NodeKind::Package
+                        | NodeKind::Note
+                )
+            } else if d.kind == DiagramKind::StateMachine {
+                matches!(
+                    old.kind,
+                    NodeKind::State | NodeKind::InitialState | NodeKind::FinalState
                 )
             } else {
                 false
@@ -250,6 +260,7 @@ impl Clipboard {
         }
         for n in &mut d.nodes {
             if out.contains(&n.id) {
+                n.plantuml_alias = None;
                 n.boundary = n.boundary.and_then(|old| {
                     map.get(&old)
                         .copied()

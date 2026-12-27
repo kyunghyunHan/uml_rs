@@ -1,6 +1,6 @@
 use crate::model::*;
 use std::collections::HashMap;
-pub fn synchronize(p: &mut Project) {
+pub fn synchronize(p: &mut Workspace) {
     let types: HashMap<_, _> = p
         .diagrams
         .iter()

@@ -368,11 +368,11 @@ fn system_boundary_interior_does_not_capture_connection_endpoints() {
 
 #[test]
 fn each_created_relation_can_be_retargeted_undone_saved_and_loaded() {
-    use uml_studio::{commands::History, storage};
-    let dir = tempfile::tempdir().unwrap();
+    use uml_studio::commands::History;
+
     for (diagram, source, target, kind) in cases() {
         let mut c = Canvas::new(diagram, source, target, kind, 1.);
-        let mut project = Project::new("connections", diagram, "test");
+        let mut project = Workspace::new("connections", diagram, "test");
         project.diagrams[0] = c.diagram.clone();
         let before = project.clone();
         c.click(c.point(0));
@@ -400,9 +400,6 @@ fn each_created_relation_can_be_retargeted_undone_saved_and_loaded() {
         let before_invalid = d.clone();
         assert!(d.update_relation(edited).is_err());
         assert_eq!(d, &before_invalid);
-        let path = dir.path().join("relations.umlproj");
-        storage::save(&path, &project).unwrap();
-        assert_eq!(storage::load(&path).unwrap(), project);
     }
 }
 

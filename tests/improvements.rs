@@ -4,7 +4,7 @@ use uml_studio::{
     model::*,
     routing,
     scene::{self, ExportOptions, Primitive},
-    sequence_layout, storage, text_layout, validation,
+    sequence_layout, text_layout, validation,
 };
 fn classifier(name: &str, x: f32, y: f32) -> Node {
     let mut n = Node::new(NodeKind::Class, Point::new(x, y));
@@ -14,6 +14,7 @@ fn classifier(name: &str, x: f32, y: f32) -> Node {
 }
 fn participant(name: &str) -> Participant {
     Participant {
+        plantuml_alias: None,
         id: id(),
         name: name.into(),
         actor: false,
@@ -126,62 +127,7 @@ fn usecase_creation_and_editing_use_identical_rules() {
     assert_eq!(d.relations[0].id, rid);
     assert_eq!(d.relations[0].source, bi);
 }
-#[test]
-fn invalid_legacy_relationships_load_losslessly_for_repair() {
-    let mut p = Project::new("old", DiagramKind::UseCase, "uc");
-    let d = &mut p.diagrams[0];
-    d.nodes = vec![
-        Node::new(NodeKind::Actor, Point::default()),
-        Node::new(NodeKind::UseCase, Point::new(300., 0.)),
-    ];
-    let r = Relation::new(d.nodes[0].id, d.nodes[1].id, RelationKind::Include);
-    let rid = r.id;
-    d.relations.push(r);
-    p.format_version = 1;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("old.umlproj");
-    std::fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-    let mut loaded = storage::load(&path).unwrap();
-    assert_eq!(loaded.format_version, 3);
-    assert_eq!(loaded.diagrams[0].relations[0].id, rid);
-    assert!(!loaded.diagnostics().is_empty());
-    assert!(storage::save(&path, &loaded).is_err());
-    let mut fixed = loaded.diagrams[0].relations[0].clone();
-    fixed.kind = RelationKind::Association;
-    loaded.diagrams[0].update_relation(fixed).unwrap();
-    storage::save(&path, &loaded).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), loaded);
-}
-#[test]
-fn v1_migration_preserves_ids_geometry_and_explicit_containment() {
-    let original: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/v1.umlproj")).unwrap();
-    let migrated = storage::load(std::path::Path::new("tests/fixtures/v1.umlproj")).unwrap();
-    assert_eq!(migrated.id.to_string(), original["id"].as_str().unwrap());
-    assert_eq!(migrated.format_version, 3);
-    for (d, old) in migrated
-        .diagrams
-        .iter()
-        .zip(original["diagrams"].as_array().unwrap())
-    {
-        assert_eq!(d.id.to_string(), old["id"].as_str().unwrap());
-        for (n, oldn) in d.nodes.iter().zip(old["nodes"].as_array().unwrap()) {
-            assert_eq!(n.id.to_string(), oldn["id"].as_str().unwrap());
-            assert_eq!(
-                n.layout,
-                serde_json::from_value::<Layout>(oldn["layout"].clone()).unwrap()
-            );
-            assert_eq!(n.sizing, SizeMode::Manual);
-        }
-    }
-    assert!(
-        migrated.diagrams[0]
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::UseCase)
-            .all(|n| n.boundary.is_some())
-    );
-}
+
 #[test]
 fn actor_scaling_changes_body_and_connection_points_with_fixed_text_size() {
     let mut d = Diagram::new(DiagramKind::UseCase, "actors");
@@ -363,8 +309,8 @@ fn long_multilingual_sequence_labels_use_available_width_and_separate_events() {
     }
 }
 #[test]
-fn lifecycle_layout_and_diagnostics_survive_storage() {
-    let mut p = Project::new("lifecycle", DiagramKind::Sequence, "flow");
+fn lifecycle_layout_and_diagnostics_are_consistent() {
+    let mut p = Workspace::new("lifecycle", DiagramKind::Sequence, "flow");
     let a = participant("caller");
     let b = participant("created");
     let create = message(a.id, b.id, MessageKind::Create, "new");
@@ -385,16 +331,14 @@ fn lifecycle_layout_and_diagnostics_survive_storage() {
         .messages
         .push(message(a.id, b.id, MessageKind::Sync, "too late"));
     assert!(p.diagnostics().iter().any(|d| d.message.contains("소멸")));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("recovery.umlproj");
-    assert!(storage::save(&path, &p).is_err());
-    storage::save_recovery(&path, &p).unwrap();
-    let loaded = storage::load(&path).unwrap();
-    assert_eq!(loaded.diagrams[0].sequence.messages.len(), 4);
+
+    assert!(p.validate().is_err());
+
+    assert_eq!(p.diagrams[0].sequence.messages.len(), 4);
 }
 #[test]
 fn cross_diagram_ids_rename_roundtrip_and_deleted_targets_are_diagnosed() {
-    let mut p = uml_studio::demo::review_project();
+    let mut p = uml_studio::demo::review_workspace();
     p.validate().unwrap();
     let types = p.diagrams[2].sequence.participants[1].type_ref.unwrap();
     let node = p.diagrams[1]
@@ -411,10 +355,7 @@ fn cross_diagram_ids_rename_roundtrip_and_deleted_targets_are_diagnosed() {
             .text
             .contains("renamed_sort")
     );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("p.umlproj");
-    storage::save(&path, &p).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), p);
+
     let before = p.clone();
     p.diagrams[1].delete(&HashSet::from([types]));
     assert!(p.diagnostics().iter().any(|d| d.message.contains("타입")));
@@ -425,7 +366,7 @@ fn cross_diagram_ids_rename_roundtrip_and_deleted_targets_are_diagnosed() {
 }
 #[test]
 fn copied_sequence_preserves_scope_and_external_type_method_links() {
-    let mut p = uml_studio::demo::review_project();
+    let mut p = uml_studio::demo::review_workspace();
     let d = &mut p.diagrams[2];
     let selection = d.sequence.participants.iter().map(|p| p.id).collect();
     let old_messages = d.sequence.messages.clone();
@@ -505,7 +446,7 @@ fn automatic_activation_ids_are_stable_and_manual_intervals_are_retained() {
 #[test]
 fn png_svg_and_preview_are_real_outputs_with_portable_outlined_text() {
     let dir = tempfile::tempdir().unwrap();
-    let p = uml_studio::demo::review_project();
+    let p = uml_studio::demo::review_workspace();
     for (i, d) in p.diagrams.iter().enumerate() {
         let drawing = scene::build(d);
         let opts = ExportOptions {
@@ -628,7 +569,7 @@ fn dragging_sequence_rows_changes_order_without_replacing_event_ids() {
     run(vec![], &mut s);
     run(vec![pressed(end, false)], &mut s);
     assert_eq!(s.messages[4].id, mid);
-    let mut p = Project::new("drag", DiagramKind::Sequence, "flow");
+    let mut p = Workspace::new("drag", DiagramKind::Sequence, "flow");
     p.diagrams[0].sequence = s;
     p.validate().unwrap();
 }
@@ -703,7 +644,7 @@ fn copying_one_message_does_not_duplicate_other_messages_between_its_participant
 }
 #[test]
 fn copying_a_boundary_copies_explicit_children_and_their_internal_relations() {
-    let mut p = uml_studio::app::example_project();
+    let mut p = uml_studio::app::example_workspace();
     let d = &mut p.diagrams[0];
     let parent = d.nodes[0].id;
     let count = d.nodes.len();
@@ -718,24 +659,6 @@ fn copying_a_boundary_copies_explicit_children_and_their_internal_relations() {
             .all(|n| n.boundary == Some(new_parent))
     );
     p.validate().unwrap();
-}
-
-#[test]
-fn migrated_class_compartments_still_fit_original_saved_sizes() {
-    let p = storage::load(std::path::Path::new("tests/fixtures/v1.umlproj")).unwrap();
-    for n in p
-        .diagrams
-        .iter()
-        .flat_map(|d| &d.nodes)
-        .filter(|n| n.is_classifier())
-    {
-        let layout = text_layout::class_layout(n, Some(n.layout.size.x));
-        assert!(
-            !layout.overflow,
-            "{} should still fit its existing box",
-            n.name
-        );
-    }
 }
 
 #[test]
@@ -761,7 +684,7 @@ fn actor_generalization_uses_a_real_limb_and_avoids_the_name_below_it() {
 
 #[test]
 fn recreating_a_destroyed_identity_is_diagnosed_instead_of_hiding_a_second_lifetime() {
-    let mut p = Project::new("lifecycle", DiagramKind::Sequence, "flow");
+    let mut p = Workspace::new("lifecycle", DiagramKind::Sequence, "flow");
     let a = participant("caller");
     let b = participant("object");
     p.diagrams[0].sequence = Sequence {

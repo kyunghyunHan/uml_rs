@@ -6,86 +6,6 @@ use uml_studio::{
 };
 
 #[test]
-fn concurrent_editors_refuse_to_overwrite_and_missing_original_is_preserved() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("한글 프로젝트.umlproj");
-    let p = Project::new("원본", DiagramKind::Class, "설계");
-    storage::save(&path, &p).unwrap();
-    let (mut first, rev1) = storage::load_tracked(&path).unwrap();
-    let (mut second, rev2) = storage::load_tracked(&path).unwrap();
-    first.name = "먼저 저장".into();
-    let revision = storage::save_tracked(&path, &first, Some(&rev1)).unwrap();
-    second.name = "나중 저장".into();
-    assert!(
-        storage::save_tracked(&path, &second, Some(&rev2))
-            .err()
-            .unwrap()
-            .contains("변경")
-    );
-    assert_eq!(storage::load(&path).unwrap().name, "먼저 저장");
-    fs::remove_file(&path).unwrap();
-    assert!(storage::save_tracked(&path, &first, Some(&revision)).is_err());
-    assert!(!path.exists());
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
-}
-#[test]
-fn save_lock_conflict_does_not_modify_original_or_remove_other_lock() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("p.umlproj");
-    let p = Project::new("p", DiagramKind::Class, "d");
-    storage::save(&path, &p).unwrap();
-    let original = fs::read(&path).unwrap();
-    let lock = dir.path().join("p.umlproj.uml-lock");
-    fs::write(&lock, "other writer").unwrap();
-    assert!(storage::save(&path, &p).is_err());
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(fs::read(&lock).unwrap(), b"other writer");
-}
-#[test]
-fn recovery_sessions_and_legacy_snapshots_remain_independent() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = storage::RecoveryStore::new(dir.path().into());
-    let b = storage::RecoveryStore::new(dir.path().into());
-    let p = Project::new("보존", DiagramKind::UseCase, "흐름");
-    a.save(&p).unwrap();
-    b.save(&p).unwrap();
-    let legacy = dir.path().join("recovery.umlproj");
-    storage::save_recovery(&legacy, &p).unwrap();
-    assert_eq!(a.candidates().len(), 2);
-    a.clear().unwrap();
-    a.clear().unwrap();
-    assert_eq!(a.candidates().len(), 2);
-    for candidate in a.candidates() {
-        assert_eq!(storage::load(&candidate).unwrap(), p);
-    }
-    b.clear().unwrap();
-    assert!(legacy.exists());
-}
-#[test]
-fn malformed_versions_duplicate_ids_and_oversize_files_are_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("bad.umlproj");
-    for bytes in [
-        b"{".as_slice(),
-        b"null",
-        b"[]",
-        b"{\"format_version\":4}",
-        b"{\"format_version\":-1}",
-    ] {
-        fs::write(&path, bytes).unwrap();
-        assert!(storage::load(&path).is_err());
-    }
-    let mut p = Project::new("p", DiagramKind::Class, "d");
-    let mut n = Node::new(NodeKind::Class, Point::default());
-    n.id = p.id;
-    p.diagrams[0].nodes.push(n);
-    fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-    assert!(storage::load(&path).unwrap_err().contains("중복"));
-    let file = fs::File::create(&path).unwrap();
-    file.set_len(32 * 1024 * 1024 + 1).unwrap();
-    assert!(storage::load(&path).unwrap_err().contains("32 MiB"));
-}
-#[test]
 fn failed_rename_cleans_temporary_file_and_missing_parent_fails() {
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("directory");
@@ -109,8 +29,8 @@ fn replacing_existing_file_keeps_its_permissions() {
         0o600
     );
 }
-fn nested() -> Project {
-    let mut p = Project::new("packages", DiagramKind::Class, "d");
+fn nested() -> Workspace {
+    let mut p = Workspace::new("packages", DiagramKind::Class, "d");
     let root = Node::new(NodeKind::Package, Point::new(0., 0.));
     let mut child = Node::new(NodeKind::Package, Point::new(20., 20.));
     child.boundary = Some(root.id);
@@ -120,7 +40,7 @@ fn nested() -> Project {
     p
 }
 #[test]
-fn nested_package_moves_once_and_cycles_are_diagnosed_without_destroying_recovery() {
+fn nested_package_moves_once_and_cycles_are_diagnosed() {
     let mut p = nested();
     let before = p.clone();
     let selected = HashSet::from([p.diagrams[0].nodes[0].id, p.diagrams[0].nodes[1].id]);
@@ -134,11 +54,9 @@ fn nested_package_moves_once_and_cycles_are_diagnosed_without_destroying_recover
     p.validate().unwrap();
     p.diagrams[0].nodes[0].boundary = Some(p.diagrams[0].nodes[1].id);
     assert!(p.diagnostics().iter().any(|d| d.message.contains("순환")));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("recovery.umlproj");
-    storage::save_recovery(&path, &p).unwrap();
-    assert!(storage::save(&path, &p).is_err());
-    assert_eq!(storage::load(&path).unwrap(), p);
+
+    assert!(p.validate().is_err());
+
     commands::move_nodes(&mut p.diagrams[0], &selected, Point::new(1., 1.));
 }
 #[test]
@@ -196,8 +114,6 @@ fn scene_cache_reuses_view_changes_and_invalidates_content_and_undo() {
 }
 #[test]
 fn seeded_random_edits_keep_ids_references_and_undo_redo_roundtrips() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("무작위.umlproj");
     let mut p = nested();
     let mut history = History::default();
     let mut seed = 0x5eed_u64;
@@ -232,24 +148,19 @@ fn seeded_random_edits_keep_ids_references_and_undo_redo_roundtrips() {
         }
         p.validate().unwrap();
     }
-    storage::save(&path, &p).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), p);
 }
 
 #[test]
 fn extreme_finite_route_coordinates_are_rejected_before_rendering() {
-    let mut p = Project::new("p", DiagramKind::Class, "d");
+    let mut p = Workspace::new("p", DiagramKind::Class, "d");
     let a = Node::new(NodeKind::Class, Point::default());
     let b = Node::new(NodeKind::Class, Point::new(400., 0.));
     let mut r = Relation::new(a.id, b.id, RelationKind::Dependency);
     r.waypoints = vec![Point::new(1e30, 0.)];
     p.diagrams[0].nodes = vec![a, b];
     p.diagrams[0].relations.push(r);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("extreme.umlproj");
-    fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-    assert!(storage::load(&path).is_err());
-    assert!(storage::save_recovery(&path, &p).is_err());
+
+    assert!(p.validate_structure().is_err());
     p.diagrams[0].relations[0].waypoints.clear();
     p.diagrams[0].relations[0].bend = Some(1e30);
     assert!(p.validate_structure().is_err());
@@ -257,7 +168,7 @@ fn extreme_finite_route_coordinates_are_rejected_before_rendering() {
 
 #[test]
 fn dangling_fragment_participant_scope_is_diagnosed_losslessly() {
-    let mut p = uml_studio::demo::review_project();
+    let mut p = uml_studio::demo::review_workspace();
     let d = p
         .diagrams
         .iter_mut()
@@ -271,10 +182,6 @@ fn dangling_fragment_participant_scope_is_diagnosed_losslessly() {
             .iter()
             .any(|issue| issue.element == fragment_id && issue.message.contains("참여자 범위"))
     );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("recovery.umlproj");
-    storage::save_recovery(&path, &p).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), p);
 }
 
 #[test]

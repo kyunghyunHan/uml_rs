@@ -1,59 +1,106 @@
-use crate::model::Project;
+//! UTF-8 PlantUML files, atomic writes and cooperative conflict protection.
+use crate::{model::*, plantuml, presentation};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-const MAX_PROJECT_BYTES: usize = 32 * 1024 * 1024;
-pub fn load(path: &Path) -> Result<Project, String> {
-    let bytes = read_project(path)?;
-    decode(&bytes)
+const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+#[derive(Clone, Debug)]
+pub struct FileRevision(Vec<u8>);
+pub struct OpenedFile {
+    pub diagram: Diagram,
+    /// Editable source without the presentation comment.
+    pub source: String,
+    pub revision: FileRevision,
 }
-fn read_project(path: &Path) -> Result<Vec<u8>, String> {
+fn check_extension(path: &Path) -> Result<(), String> {
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("puml"))
+    {
+        return Err("PlantUML .puml 파일만 열고 저장할 수 있습니다".into());
+    }
+    Ok(())
+}
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     fs::File::open(path)
-        .and_then(|f| {
-            f.take((MAX_PROJECT_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-        })
+        .and_then(|f| f.take((MAX_FILE_BYTES + 1) as u64).read_to_end(&mut bytes))
         .map_err(|e| format!("파일 열기 실패: {e}"))?;
-    if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("프로젝트가 32 MiB 제한을 초과했습니다".into());
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("파일이 8 MiB 제한을 초과했습니다".into());
     }
     Ok(bytes)
 }
-fn decode(bytes: &[u8]) -> Result<Project, String> {
-    let mut value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| format!("JSON 프로젝트를 읽을 수 없습니다: {e}"))?;
-    let version = value
-        .get("format_version")
-        .and_then(|v| v.as_u64())
-        .ok_or("프로젝트 저장 형식 버전이 없거나 올바르지 않습니다")?;
-    if !matches!(version, 1..=3) {
-        return Err(format!(
-            "지원하지 않는 프로젝트 버전: {version} (지원: 1, 2, 3)"
-        ));
+pub fn load(path: &Path) -> Result<OpenedFile, String> {
+    check_extension(path)?;
+    let bytes = read_bytes(path)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "UTF-8 PlantUML 파일이 필요합니다")?;
+    let source = presentation::strip(text);
+    let hint = presentation::kind_hint(text)?;
+    let inferred = plantuml::parse(&source);
+    let mut diagram = match inferred {
+        Ok(d) if d.nodes.is_empty() && d.sequence.participants.is_empty() && hint.is_some() => {
+            plantuml::parse_as(&source, hint.unwrap())
+        }
+        Ok(d) => Ok(d),
+        Err(original) => match hint {
+            Some(kind) => plantuml::parse_as(&source, kind),
+            None => Err(original),
+        },
     }
-    if version <= 2 {
-        crate::migration::relation_fields_v3(&mut value);
-    }
-    let mut p: Project = serde_json::from_value(value)
-        .map_err(|e| format!("프로젝트 구조를 읽을 수 없습니다: {e}"))?;
-    if version == 1 {
-        crate::migration::v1_to_v2(&mut p);
-    }
-    p.format_version = 3;
-    p.validate_structure()?;
-    p.synchronize_links();
-    Ok(p)
+    .map_err(|e| e.to_string())?;
+    presentation::restore(text, &mut diagram)?;
+    diagram.name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled")
+        .into();
+    validate_diagram(&diagram)?;
+    Ok(OpenedFile {
+        diagram,
+        source,
+        revision: FileRevision(bytes),
+    })
 }
-/// Exact bytes from the read, including legacy versions and external formatting.
-#[derive(Clone)]
-pub struct FileRevision(Vec<u8>);
-pub fn load_tracked(path: &Path) -> Result<(Project, FileRevision), String> {
-    let bytes = read_project(path)?;
-    Ok((decode(&bytes)?, FileRevision(bytes)))
+pub fn validate_diagram(diagram: &Diagram) -> Result<(), String> {
+    let mut workspace = Workspace::new("session", diagram.kind, &diagram.name);
+    workspace.diagrams = vec![diagram.clone()];
+    workspace.validate()
+}
+/// The source remains authoritative. Invalid or different text never overwrites a file.
+pub fn save(
+    path: &Path,
+    source: &str,
+    diagram: &Diagram,
+    expected: Option<&FileRevision>,
+) -> Result<FileRevision, String> {
+    check_extension(path)?;
+    validate_diagram(diagram)?;
+    let parsed = plantuml::parse_as(source, diagram.kind).map_err(|e| e.to_string())?;
+    let normalized = plantuml::parse_as(&plantuml::generate(diagram)?, diagram.kind)
+        .map_err(|e| e.to_string())?;
+    if plantuml::generate(&parsed)? != plantuml::generate(&normalized)? {
+        return Err("소스와 그래픽 내용이 다릅니다. 먼저 코드를 적용하세요".into());
+    }
+    let content = presentation::attach(source, diagram)?;
+    if content.len() > MAX_FILE_BYTES {
+        return Err("파일이 8 MiB 제한을 초과했습니다".into());
+    }
+    let _lock = SaveLock::acquire(path)?;
+    if let Some(expected) = expected {
+        let current = read_bytes(path).map_err(|e| {
+            format!("원본 파일을 확인할 수 없습니다. 다른 이름으로 저장하세요: {e}")
+        })?;
+        if current != expected.0 {
+            return Err("다른 프로그램이 파일을 변경했습니다. 덮어쓰지 않았습니다. 다른 이름으로 저장하거나 다시 여세요".into());
+        }
+    }
+    atomic_write(path, content.as_bytes())?;
+    Ok(FileRevision(content.into_bytes()))
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     atomic_write_using(path, |f| f.write_all(bytes))
@@ -66,7 +113,7 @@ fn atomic_write_using(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let tmp = parent.join(format!(".uml-{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = parent.join(format!(".puml-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -97,7 +144,7 @@ struct SaveLock(PathBuf);
 impl SaveLock {
     fn acquire(path: &Path) -> Result<Self, String> {
         let mut name = path.as_os_str().to_owned();
-        name.push(".uml-lock");
+        name.push(".lock");
         let lock = PathBuf::from(name);
         let mut file = fs::OpenOptions::new()
             .write(true).create_new(true).open(&lock)
@@ -118,83 +165,7 @@ impl Drop for SaveLock {
         let _ = fs::remove_file(&self.0);
     }
 }
-fn project_bytes(p: &Project) -> Result<Vec<u8>, String> {
-    p.validate_structure()?;
-    let bytes = serde_json::to_vec_pretty(p).map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_PROJECT_BYTES {
-        return Err("프로젝트가 32 MiB 제한을 초과했습니다".into());
-    }
-    Ok(bytes)
-}
-pub fn save(path: &Path, p: &Project) -> Result<(), String> {
-    save_tracked(path, p, None).map(|_| ())
-}
-/// A short-lived cooperative lock closes the check/rename race between app instances.
-/// External tools that ignore the lock must still be coordinated by the user.
-pub fn save_tracked(
-    path: &Path,
-    p: &Project,
-    expected: Option<&FileRevision>,
-) -> Result<FileRevision, String> {
-    p.validate()?;
-    let bytes = project_bytes(p)?;
-    let _lock = SaveLock::acquire(path)?;
-    if let Some(expected) = expected {
-        let current = read_project(path).map_err(|e| {
-            format!("원본 파일을 확인할 수 없습니다. 다른 이름으로 저장하세요: {e}")
-        })?;
-        if current != expected.0 {
-            return Err("다른 프로그램 또는 인스턴스가 파일을 변경했습니다. 덮어쓰지 않았습니다. 다른 이름으로 저장한 뒤 변경 내용을 비교하세요".into());
-        }
-    }
-    atomic_write(path, &bytes)?;
-    Ok(FileRevision(bytes))
-}
-pub fn save_recovery(path: &Path, p: &Project) -> Result<(), String> {
-    atomic_write(path, &project_bytes(p)?)
-}
-/// Every editing session owns one recovery file; unrelated sessions are never removed.
-pub struct RecoveryStore {
-    directory: PathBuf,
-    own: PathBuf,
-}
-impl RecoveryStore {
-    pub fn new(directory: PathBuf) -> Self {
-        let own = directory.join(format!("recovery-{}.umlproj", uuid::Uuid::new_v4()));
-        Self { directory, own }
-    }
-    pub fn save(&self, p: &Project) -> Result<(), String> {
-        save_recovery(&self.own, p)
-    }
-    pub fn clear(&self) -> Result<(), String> {
-        Self::discard(&self.own)
-    }
-    pub fn discard(path: &Path) -> Result<(), String> {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("복구 사본을 삭제할 수 없습니다: {e}")),
-        }
-    }
-    pub fn candidates(&self) -> Vec<PathBuf> {
-        let mut files: Vec<_> = fs::read_dir(&self.directory)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p != &self.own
-                    && p.is_file()
-                    && p.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
-                        s == "recovery.umlproj"
-                            || (s.starts_with("recovery-") && s.ends_with(".umlproj"))
-                    })
-            })
-            .collect();
-        files.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
-        files
-    }
-}
+
 pub fn config_dir() -> PathBuf {
     let base = std::env::var_os("UML_STUDIO_HOME")
         .filter(|p| !p.is_empty())
@@ -212,38 +183,41 @@ pub struct Preferences {
 }
 impl Preferences {
     pub fn load() -> Self {
-        fs::read(config_dir().join("recent.json"))
+        let mut prefs: Self = fs::read(config_dir().join("preferences.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        prefs.recent.retain(|p| check_extension(p).is_ok());
+        prefs
     }
-    pub fn remember(&mut self, p: &Path) {
-        self.recent.retain(|a| a != p);
-        self.recent.insert(0, p.to_owned());
+    pub fn remember(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.into());
         self.recent.truncate(12);
         self.persist();
     }
     pub fn persist(&self) {
-        if let Ok(b) = serde_json::to_vec(self) {
-            let _ = atomic_write(&config_dir().join("recent.json"), &b);
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            let _ = atomic_write(&config_dir().join("preferences.json"), &bytes);
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn interrupted_or_full_write_preserves_original_and_removes_temporary_file() {
+    fn failed_write_preserves_original_and_removes_temp() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("project.umlproj");
-        fs::write(&path, b"original bytes").unwrap();
-        let result = atomic_write_using(&path, |f| {
-            f.write_all(b"partial")?;
-            Err(std::io::Error::other("injected disk-full/write failure"))
-        });
-        assert!(result.is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"original bytes");
+        let path = dir.path().join("drawing.puml");
+        fs::write(&path, b"original").unwrap();
+        assert!(
+            atomic_write_using(&path, |f| {
+                f.write_all(b"partial")?;
+                Err(std::io::Error::other("disk full"))
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"original");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

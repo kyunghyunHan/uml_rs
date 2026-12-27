@@ -1,0 +1,46 @@
+@startuml
+left to right direction
+
+actor "Driver" as Driver
+actor "OTA Server" as Server
+actor "Maintenance Engineer" as Engineer
+
+rectangle "SDV-OTA Vehicle System" {
+
+    usecase "UC-01\n차량 시동 및 종료" as UC01
+    usecase "UC-02\n차량 운행" as UC02
+    usecase "UC-03\n차량 상태 확인" as UC03
+    usecase "UC-04\n배터리 상태 확인" as UC04
+    usecase "UC-05\n주행 보조" as UC05
+    usecase "UC-06\n주차 보조" as UC06
+    usecase "UC-07\n차량 보호 및 안전 대응" as UC07
+    usecase "UC-08\n차량 기능 설정" as UC08
+    usecase "UC-09\n소프트웨어 버전 확인" as UC09
+    usecase "UC-10\n소프트웨어 업데이트" as UC10
+    usecase "UC-11\n업데이트 실패 복구" as UC11
+    usecase "UC-12\n차량 진단 및 유지보수" as UC12
+    usecase "UC-13\n지역 및 환경 적응" as UC13
+}
+
+Driver -- UC01
+Driver -- UC02
+Driver -- UC03
+Driver -- UC04
+Driver -- UC05
+Driver -- UC06
+Driver -- UC07
+Driver -- UC08
+Driver -- UC09
+Driver -- UC10
+Driver -- UC11
+Driver -- UC13
+
+Server -- UC09
+Server -- UC10
+Server -- UC11
+Server -- UC13
+
+Engineer -- UC11
+Engineer -- UC12
+
+@enduml

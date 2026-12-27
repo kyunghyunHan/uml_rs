@@ -1,0 +1,11 @@
+@startuml
+interface VehicleService {
+    + start(): bool
+}
+class Vehicle {
+    - version: String
+    {static} + count: int
+    + start(): bool
+}
+Vehicle ..|> VehicleService
+@enduml

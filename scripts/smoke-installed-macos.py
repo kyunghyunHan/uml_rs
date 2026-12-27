@@ -10,17 +10,17 @@ archive = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="uml-installed-") as temp:
     root = Path(temp)
     subprocess.run(["ditto", "-x", "-k", str(archive), str(root)], check=True)
-    app = root / "UML Studio.app"
+    app = root / "PlantUML Studio.app"
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
     binary = app / "Contents/MacOS/uml-studio"
     env = dict(os.environ, UML_STUDIO_HOME=str(root / "user-data"))
-    project = root / "한글 설치 테스트.umlproj"
-    subprocess.run([str(binary), "--review-example", str(project)], env=env, cwd=root, check=True)
+    source = root / "한글 설치 테스트.puml"
+    subprocess.run([str(binary), "--example", str(source)], env=env, cwd=root, check=True)
     for flag, suffix in [("--export", "png"), ("--export-svg", "svg")]:
-        destination = root / suffix
-        subprocess.run([str(binary), flag, str(project), str(destination)], env=env, cwd=root, check=True)
-        files = list(destination.glob("*." + suffix))
-        assert len(files) == 3 and all(p.stat().st_size > 100 for p in files)
+        destination = root / ("diagram." + suffix)
+        subprocess.run([str(binary), flag, str(source), str(destination)], env=env, cwd=root, check=True)
+        files = [destination]
+        assert len(files) == 1 and all(p.stat().st_size > 100 for p in files)
         print(f"Installed CLI {suffix}: {len(files)} diagrams, Korean path, embedded resources OK")
     process = subprocess.Popen([str(binary)], env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:

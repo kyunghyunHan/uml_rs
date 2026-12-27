@@ -42,14 +42,21 @@ pub enum DiagramKind {
     Class,
     UseCase,
     Sequence,
+    StateMachine,
 }
 impl DiagramKind {
-    pub const ALL: [Self; 3] = [Self::Class, Self::UseCase, Self::Sequence];
+    pub const ALL: [Self; 4] = [
+        Self::Class,
+        Self::UseCase,
+        Self::Sequence,
+        Self::StateMachine,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Class => "클래스",
             Self::UseCase => "유스케이스",
             Self::Sequence => "시퀀스",
+            Self::StateMachine => "상태 머신",
         }
     }
 }
@@ -64,6 +71,9 @@ pub enum NodeKind {
     Note,
     Enumeration,
     Package,
+    State,
+    InitialState,
+    FinalState,
 }
 impl NodeKind {
     pub fn label(self) -> &'static str {
@@ -77,6 +87,9 @@ impl NodeKind {
             Self::Note => "노트",
             Self::Enumeration => "열거형",
             Self::Package => "패키지",
+            Self::State => "상태",
+            Self::InitialState => "시작 상태",
+            Self::FinalState => "종료 상태",
         }
     }
 }
@@ -190,6 +203,9 @@ pub struct UseCaseSpec {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
+    /// Stable text identity for PlantUML declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plantuml_alias: Option<String>,
     pub id: Id,
     pub kind: NodeKind,
     pub name: String,
@@ -209,6 +225,8 @@ impl Node {
     pub fn new(kind: NodeKind, pos: Point) -> Self {
         let (w, h) = match kind {
             NodeKind::Actor => (90., 130.),
+            NodeKind::InitialState | NodeKind::FinalState => (30., 30.),
+            NodeKind::State => (180., 80.),
             NodeKind::UseCase => (180., 80.),
             NodeKind::Boundary | NodeKind::Package => (500., 350.),
             _ => (230., 150.),
@@ -216,6 +234,7 @@ impl Node {
         Self {
             id: id(),
             kind,
+            plantuml_alias: None,
             name: kind.label().into(),
             attributes: vec![],
             methods: vec![],
@@ -258,7 +277,7 @@ impl Node {
             let lines = crate::text_layout::wrap(&self.name, 15., self.layout.size.x * 0.72);
             self.layout.size.y = self.layout.size.y.max(lines.len() as f32 * 23. + 30.);
         }
-        if self.kind == NodeKind::Note {
+        if matches!(self.kind, NodeKind::Note | NodeKind::State) {
             let lines = crate::text_layout::wrap(&self.name, 14., self.layout.size.x - 28.);
             self.layout.size.y = self.layout.size.y.max(lines.len() as f32 * 23. + 40.);
         }
@@ -322,6 +341,7 @@ impl RelationKind {
                 Self::Comment,
             ],
             DiagramKind::Sequence => &[],
+            DiagramKind::StateMachine => &[Self::Association],
         }
     }
     pub fn has_navigation(self) -> bool {
@@ -510,6 +530,8 @@ impl Relation {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Participant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plantuml_alias: Option<String>,
     pub id: Id,
     pub name: String,
     pub actor: bool,
@@ -790,17 +812,15 @@ impl Diagram {
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Project {
-    pub format_version: u32,
+pub struct Workspace {
     pub id: Id,
     pub name: String,
     pub diagrams: Vec<Diagram>,
 }
-impl Project {
+impl Workspace {
     pub fn content_eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.name == other.name
-            && self.format_version == other.format_version
             && self.diagrams.len() == other.diagrams.len()
             && self.diagrams.iter().zip(&other.diagrams).all(|(a, b)| {
                 a.id == b.id
@@ -818,7 +838,6 @@ impl Project {
         diagram_name: impl Into<String>,
     ) -> Self {
         Self {
-            format_version: 3,
             id: id(),
             name: name.into(),
             diagrams: vec![Diagram::new(kind, diagram_name)],
@@ -833,18 +852,12 @@ impl Project {
         Ok(())
     }
     pub fn diagnostics(&self) -> Vec<crate::validation::Diagnostic> {
-        crate::validation::project_diagnostics(self)
+        crate::validation::workspace_diagnostics(self)
     }
     pub fn synchronize_links(&mut self) {
         crate::references::synchronize(self);
     }
     pub fn validate_structure(&self) -> Result<(), String> {
-        if self.format_version != 3 {
-            return Err(format!(
-                "지원하지 않는 프로젝트 버전: {} (지원: 3)",
-                self.format_version
-            ));
-        }
         let mut ids = HashSet::new();
         let mut insert = |i| {
             if ids.insert(i) {

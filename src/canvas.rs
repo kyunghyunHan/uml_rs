@@ -146,6 +146,9 @@ impl CanvasState {
         if d.kind == DiagramKind::Class && kind == RelationKind::Association {
             relation.apply_navigation(self.connection_navigation);
         }
+        if d.kind == DiagramKind::StateMachine {
+            relation.target_navigation = Navigability::Navigable;
+        }
         let id = relation.id;
         match d.add_relation(relation) {
             Ok(()) => {

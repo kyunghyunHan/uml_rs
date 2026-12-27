@@ -83,7 +83,12 @@ pub fn class_layout(n: &Node, manual_width: Option<f32>) -> ClassLayout {
         out.separators.push(y);
         let mut count = 0;
         for m in members {
-            for text in wrap(&m.text(method), 14., width - 24.) {
+            let member_text = if n.kind == NodeKind::Enumeration {
+                m.name.clone()
+            } else {
+                m.text(method)
+            };
+            for text in wrap(&member_text, 14., width - 24.) {
                 out.lines.push(TextLine {
                     pos: Point::new(10., y + 4. + count as f32 * 24.),
                     text,

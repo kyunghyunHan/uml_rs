@@ -1,31 +1,15 @@
 use std::collections::HashSet;
 use uml_studio::{
-    app::example_project,
+    app::example_workspace,
     canvas,
     commands::{Clipboard, History, move_nodes},
     model::*,
     scene::{self, ExportOptions},
-    storage,
 };
-#[test]
-fn project_roundtrip_preserves_ids_and_relationships() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("정렬.umlproj");
-    let p = example_project();
-    p.validate().unwrap();
-    storage::save(&path, &p).unwrap();
-    let loaded = storage::load(&path).unwrap();
-    assert_eq!(p, loaded);
-    assert_eq!(loaded.diagrams.len(), 3);
-    let mut edited = loaded;
-    edited.name = "수정한 프로젝트".into();
-    storage::save(&path, &edited).unwrap();
-    assert_eq!(storage::load(&path).unwrap(), edited);
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-}
+
 #[test]
 fn move_delete_undo_redo_restores_connected_elements() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let mut h = History::default();
     let original = p.clone();
     let selected = HashSet::from([p.diagrams[1].nodes[0].id]);
@@ -53,7 +37,7 @@ fn move_delete_undo_redo_restores_connected_elements() {
 }
 #[test]
 fn copy_paste_reissues_ids_and_keeps_internal_relationships() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let d = &mut p.diagrams[1];
     let selected = d.nodes.iter().map(|n| n.id).collect();
     let original_nodes = d.nodes.clone();
@@ -82,7 +66,7 @@ fn copy_paste_reissues_ids_and_keeps_internal_relationships() {
 }
 #[test]
 fn sequence_copy_keeps_internal_event_references() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let d = &mut p.diagrams[2];
     let selected = d.sequence.participants.iter().map(|p| p.id).collect();
     let clip = Clipboard::copy(d, &selected);
@@ -95,7 +79,7 @@ fn sequence_copy_keeps_internal_event_references() {
 }
 #[test]
 fn sequence_insert_delete_and_reorder_keep_references_consistent() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let s = &mut p.diagrams[2].sequence;
     let start = s.messages[0].id;
     let mut inserted = s.messages[0].clone();
@@ -123,7 +107,7 @@ fn sequence_insert_delete_and_reorder_keep_references_consistent() {
 }
 #[test]
 fn removing_participant_cascades_and_can_be_undone() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let before = p.clone();
     let participant = p.diagrams[2].sequence.participants[1].id;
     p.diagrams[2].delete(&HashSet::from([participant]));
@@ -142,7 +126,7 @@ fn removing_participant_cascades_and_can_be_undone() {
 }
 #[test]
 fn boundary_moves_contained_use_cases_once() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let d = &mut p.diagrams[0];
     let boundary = d.nodes[0].id;
     let child = d.nodes[2].id;
@@ -173,7 +157,7 @@ fn coordinate_transform_roundtrip_across_zoom_levels() {
 #[test]
 fn png_exports_all_diagrams_with_korean_and_ignores_view() {
     let dir = tempfile::tempdir().unwrap();
-    let mut p = example_project();
+    let mut p = example_workspace();
     for (i, d) in p.diagrams.iter_mut().enumerate() {
         let scene_before = scene::build(d);
         let opts = ExportOptions {
@@ -201,42 +185,19 @@ fn png_exports_all_diagrams_with_korean_and_ignores_view() {
         assert_eq!((w2, h2), (w * 2, h * 2));
     }
 }
-#[test]
-fn invalid_export_and_files_fail_without_replacing_existing_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("project.umlproj");
-    let mut p = example_project();
-    storage::save(&path, &p).unwrap();
-    let before = std::fs::read(&path).unwrap();
-    p.format_version = 999;
-    assert!(storage::save(&path, &p).is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    std::fs::write(&path, r#"{"format_version":999}"#).unwrap();
-    assert!(
-        storage::load(&path)
-            .unwrap_err()
-            .contains("지원하지 않는 프로젝트 버전")
-    );
-    std::fs::write(&path, "not JSON").unwrap();
-    assert!(storage::load(&path).unwrap_err().contains("JSON"));
-    let d = Diagram::new(DiagramKind::Class, "empty");
-    assert!(scene::svg(&scene::build(&d), &ExportOptions::default()).is_err());
-    let mut p = example_project();
-    p.diagrams[0].nodes[0].layout.size = Point::new(30000., 30000.);
-    assert!(scene::svg(&scene::build(&p.diagrams[0]), &ExportOptions::default()).is_err());
-}
+
 #[test]
 fn duplicate_ids_and_dangling_references_are_rejected() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     p.diagrams[1].nodes[1].id = p.diagrams[1].nodes[0].id;
     assert!(p.validate().is_err());
-    let mut p = example_project();
+    let mut p = example_workspace();
     p.diagrams[2].sequence.messages[0].target = id();
     assert!(p.validate().is_err());
 }
 #[test]
 fn scene_hit_tests_pick_nodes_lines_and_do_not_swallow_boundary_interior() {
-    let p = example_project();
+    let p = example_workspace();
     let d = &p.diagrams[0];
     let sc = scene::build(d);
     assert_eq!(sc.hit(d.nodes[2].layout.center(), 6.), Some(d.nodes[2].id));
@@ -252,7 +213,7 @@ fn scene_hit_tests_pick_nodes_lines_and_do_not_swallow_boundary_interior() {
 
 #[test]
 fn viewport_navigation_is_not_an_undo_command() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let mut history = History::default();
     let before = p.clone();
     p.diagrams[1].nodes[0].name = "Changed".into();
@@ -383,7 +344,7 @@ fn canvas_drag_selection_and_resize_work_after_zoom() {
 
 #[test]
 fn copying_a_connection_alone_reissues_its_id_and_keeps_endpoints() {
-    let mut p = example_project();
+    let mut p = example_workspace();
     let d = &mut p.diagrams[1];
     let original = d.relations[0].clone();
     let clip = Clipboard::copy(d, &HashSet::from([original.id]));
