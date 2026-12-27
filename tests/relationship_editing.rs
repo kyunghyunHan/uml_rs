@@ -647,3 +647,96 @@ fn scene_canvas_and_svg_use_identical_decoration_points_and_png_matches_svg_rend
         }
     }
 }
+
+#[test]
+fn blocked_usecase_links_use_cardinal_attachments_with_few_elbows() {
+    let mut d = Diagram::new(DiagramKind::UseCase, "readable routes");
+    let a = Node::new(NodeKind::UseCase, Point::new(40., 80.));
+    let b = Node::new(NodeKind::UseCase, Point::new(700., 350.));
+    let obstacle = node("Obstacle", 350., 120.);
+    let mut r = Relation::new(a.id, b.id, RelationKind::Include);
+    d.nodes = vec![a, b, obstacle];
+    d.relations.push(r.clone());
+    let before = d.clone();
+    for reverse in [false, true] {
+        if reverse {
+            std::mem::swap(&mut r.source, &mut r.target);
+        }
+        let points = routing::path(&d, &r);
+        assert!(orthogonal(&points), "{points:?}");
+        assert!(points.len() <= 4, "unnecessary elbows: {points:?}");
+        assert!(points.windows(2).all(|w| {
+            d.nodes
+                .iter()
+                .all(|n| !routing::segment_hits(w[0], w[1], n.layout))
+        }));
+    }
+    assert_eq!(d, before);
+}
+
+#[test]
+fn actor_routes_leave_the_limb_horizontally_and_avoid_the_label() {
+    let mut d = Diagram::new(DiagramKind::UseCase, "actor routes");
+    let mut actor = Node::new(NodeKind::Actor, Point::new(20., 50.));
+    actor.layout.size = Point::new(160., 140.);
+    let target = Node::new(NodeKind::UseCase, Point::new(280., 500.));
+    let mut r = Relation::new(actor.id, target.id, RelationKind::Association);
+    let (body, _) = routing::actor_body(actor.layout, &actor.name);
+    let label = Layout::new(
+        actor.layout.pos.x,
+        body.pos.y + body.size.y,
+        actor.layout.size.x,
+        actor.layout.size.y - body.size.y,
+    );
+    d.nodes = vec![actor.clone(), target];
+    for reverse in [false, true] {
+        if reverse {
+            std::mem::swap(&mut r.source, &mut r.target);
+        }
+        let mut points = routing::path(&d, &r);
+        assert!(orthogonal(&points), "{points:?}");
+        assert!(points.len() <= 4, "unnecessary elbows: {points:?}");
+        assert!(
+            points
+                .windows(2)
+                .all(|w| !routing::segment_hits(w[0], w[1], label))
+        );
+        if reverse {
+            points.reverse();
+        }
+        assert_eq!(points[0], routing::actor_arms(actor.layout, &actor.name).1);
+        assert_eq!(points[0].y, points[1].y);
+        assert!(points[1].x > actor.layout.pos.x + actor.layout.size.x);
+    }
+}
+
+#[test]
+fn different_actors_do_not_share_a_long_vertical_rail() {
+    let d =
+        uml_studio::plantuml::parse(include_str!("../example/sdv_vehicle_usecase.puml")).unwrap();
+    let target = d
+        .nodes
+        .iter()
+        .find(|n| n.plantuml_alias.as_deref() == Some("UC09"))
+        .unwrap()
+        .id;
+    let paths: Vec<_> = d
+        .relations
+        .iter()
+        .filter(|r| r.target == target)
+        .map(|r| routing::path(&d, r))
+        .collect();
+    assert_eq!(paths.len(), 2);
+    for a in paths[0].windows(2) {
+        for b in paths[1].windows(2) {
+            if (a[0].x - a[1].x).abs() < 0.01
+                && (b[0].x - b[1].x).abs() < 0.01
+                && (a[0].x - b[0].x).abs() < 0.01
+            {
+                let shared = a[0].y.max(a[1].y).min(b[0].y.max(b[1].y))
+                    - a[0].y.min(a[1].y).max(b[0].y.min(b[1].y));
+                assert!(shared < 80., "ambiguous shared rail: {paths:?}");
+            }
+        }
+    }
+}

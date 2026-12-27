@@ -321,7 +321,15 @@ fn outward(node: &Node, port: ConnectionPoint, p: Point, distance: f32) -> Point
         PortSide::Bottom => (0., distance),
         _ => (0., -distance),
     };
-    Point::new(p.x + dx, p.y + dy)
+    let mut out = Point::new(p.x + dx, p.y + dy);
+    if node.kind == NodeKind::Actor {
+        match side {
+            PortSide::Left => out.x = out.x.min(node.layout.pos.x - 16.),
+            PortSide::Right => out.x = out.x.max(node.layout.pos.x + node.layout.size.x + 16.),
+            _ => {}
+        }
+    }
+    out
 }
 /// Strict interior intersection: touching an edge does not count as crossing the node.
 pub fn segment_hits(a: Point, b: Point, r: Layout) -> bool {
@@ -355,10 +363,25 @@ fn obstacles(d: &Diagram) -> impl Iterator<Item = &Node> {
         .filter(|n| !matches!(n.kind, NodeKind::Package | NodeKind::Boundary))
 }
 fn route_score(d: &Diagram, r: &Relation, points: &[Point]) -> f32 {
-    let mut cost = points.len() as f32 * 10.;
+    let mut cost = points.len().saturating_sub(2) as f32 * 40.;
+    for w in points.windows(3) {
+        let u = Point::new(w[1].x - w[0].x, w[1].y - w[0].y);
+        let v = Point::new(w[2].x - w[1].x, w[2].y - w[1].y);
+        if (u.x * v.y - u.y * v.x).abs() < 0.001 && u.x * v.x + u.y * v.y < 0. {
+            cost += 10_000.;
+        }
+    }
     for (i, w) in points.windows(2).enumerate() {
         cost += (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
         for n in obstacles(d) {
+            // A limb is inside the actor's selection box. Permit only its
+            // horizontal attachment segment, never a shortcut through its label.
+            if n.kind == NodeKind::Actor
+                && ((n.id == r.source && i == 0) || (n.id == r.target && i + 2 == points.len()))
+                && (w[0].y - w[1].y).abs() < 0.01
+            {
+                continue;
+            }
             // The attachment segment must leave its own border without entering it.
             if segment_hits(w[0], w[1], n.layout) {
                 cost += 1_000_000.;
@@ -386,18 +409,55 @@ fn orthogonal_route(
     b: &Node,
     start: Point,
     end: Point,
+    allow_visibility: bool,
 ) -> Vec<Point> {
-    let sa = outward(a, r.source_port, start, 32.);
-    let tb = outward(b, r.target_port, end, 32.);
+    // Give each actor its own rail in the gutters, including the approach to
+    // a use case. Otherwise different actors collapse into the same long line.
+    let actor = [a, b].into_iter().find(|n| n.kind == NodeKind::Actor);
+    let lane = actor.map_or(0., |actor| {
+        d.nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Actor)
+            .position(|n| n.id == actor.id)
+            .unwrap_or(0) as f32
+            * 10.
+    });
+    let distance = |n: &Node| {
+        if n.kind == NodeKind::Actor {
+            64. + lane
+        } else {
+            32. + lane
+        }
+    };
+    let sa = outward(a, r.source_port, start, distance(a));
+    let tb = outward(b, r.target_port, end, distance(b));
     let mut candidates = vec![];
     if (start.x - end.x).abs() < 0.01 || (start.y - end.y).abs() < 0.01 {
         candidates.push(vec![start, end]);
     }
+    if d.kind == DiagramKind::UseCase {
+        for corner in [Point::new(start.x, end.y), Point::new(end.x, start.y)] {
+            let follows_port = |p: Point, corner: Point, out: Point| {
+                let u = Point::new(corner.x - p.x, corner.y - p.y);
+                let v = Point::new(out.x - p.x, out.y - p.y);
+                (u.x * v.y - u.y * v.x).abs() < 0.001 && u.x * v.x + u.y * v.y > 0.
+            };
+            if follows_port(start, corner, sa) && follows_port(end, corner, tb) {
+                candidates.push(simplify(vec![start, corner, end]));
+            }
+        }
+    }
     let mut xs = vec![(sa.x + tb.x) / 2., sa.x, tb.x];
     let mut ys = vec![(sa.y + tb.y) / 2., sa.y, tb.y];
     for n in obstacles(d) {
-        xs.extend([n.layout.pos.x - 36., n.layout.pos.x + n.layout.size.x + 36.]);
-        ys.extend([n.layout.pos.y - 36., n.layout.pos.y + n.layout.size.y + 36.]);
+        xs.extend([
+            n.layout.pos.x - 36. - lane,
+            n.layout.pos.x + n.layout.size.x + 36. + lane,
+        ]);
+        ys.extend([
+            n.layout.pos.y - 36. - lane,
+            n.layout.pos.y + n.layout.size.y + 36. + lane,
+        ]);
     }
     for x in xs {
         candidates.push(simplify(vec![
@@ -421,9 +481,11 @@ fn orthogonal_route(
     }
     let best = candidates
         .into_iter()
-        .min_by(|x, y| route_score(d, r, x).total_cmp(&route_score(d, r, y)))
+        .map(|points| (route_score(d, r, &points), points))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
         .unwrap();
-    if route_score(d, r, &best) < 1_000_000. {
+    let (cost, best) = best;
+    if cost < 1_000_000. || !allow_visibility {
         return best;
     }
     visibility_route(d, sa, tb)
@@ -454,24 +516,30 @@ fn visibility_route(d: &Diagram, start: Point, end: Point) -> Option<Vec<Point>>
         xs.iter().position(|x| *x == start.x)? + width * ys.iter().position(|y| *y == start.y)?;
     let target =
         xs.iter().position(|x| *x == end.x)? + width * ys.iter().position(|y| *y == end.y)?;
-    let mut costs = vec![u64::MAX; count];
-    let mut previous = vec![usize::MAX; count];
+    // Track arrival direction so equally short paths prefer fewer elbows.
+    // Charging per grid edge instead makes the result depend on unrelated nodes.
+    let mut costs = vec![u64::MAX; count * 2];
+    let mut previous = vec![usize::MAX; count * 2];
     let mut heap = BinaryHeap::new();
-    costs[source] = 0;
-    heap.push(Reverse((0_u64, source)));
-    while let Some(Reverse((cost, i))) = heap.pop() {
+    for direction in 0..2 {
+        let state = source * 2 + direction;
+        costs[state] = 0;
+        heap.push(Reverse((0_u64, state)));
+    }
+    while let Some(Reverse((cost, state))) = heap.pop() {
+        if cost != costs[state] {
+            continue;
+        }
+        let i = state / 2;
         if i == target {
             let mut points = vec![at(i)];
-            let mut cur = i;
-            while cur != source {
+            let mut cur = state;
+            while cur / 2 != source {
                 cur = previous[cur];
-                points.push(at(cur));
+                points.push(at(cur / 2));
             }
             points.reverse();
             return Some(simplify(points));
-        }
-        if cost != costs[i] {
-            continue;
         }
         let (x, y) = (i % width, i / width);
         for next in [
@@ -492,14 +560,15 @@ fn visibility_route(d: &Diagram, start: Point, end: Point) -> Option<Vec<Point>>
             if obstacles(d).any(|n| segment_hits(a, b, n.layout)) {
                 continue;
             }
-            let added = ((a.x - b.x).abs() + (a.y - b.y).abs())
-                .mul_add(100., 1.)
-                .ceil() as u64;
+            let direction = usize::from(i % width == next % width);
+            let next_state = next * 2 + direction;
+            let turn = if state % 2 == direction { 0 } else { 4_000 };
+            let added = (((a.x - b.x).abs() + (a.y - b.y).abs()) * 100.).ceil() as u64 + turn;
             let new = cost.saturating_add(added);
-            if new < costs[next] {
-                costs[next] = new;
-                previous[next] = i;
-                heap.push(Reverse((new, next)));
+            if new < costs[next_state] {
+                costs[next_state] = new;
+                previous[next_state] = state;
+                heap.push(Reverse((new, next_state)));
             }
         }
     }
@@ -641,28 +710,32 @@ pub fn path(d: &Diagram, r: &Relation) -> Vec<Point> {
         return simplify(vec![start, end]);
     }
     // A direct segment must not run through an actor's label below its body.
+    let crosses_actor_label = [a, b].iter().any(|n| {
+        if n.kind != NodeKind::Actor {
+            return false;
+        }
+        let (body, _) = actor_body(n.layout, &n.name);
+        segment_hits(
+            start,
+            end,
+            Layout::new(
+                n.layout.pos.x,
+                body.pos.y + body.size.y,
+                n.layout.size.x,
+                (n.layout.size.y - body.size.y).max(1.),
+            ),
+        )
+    });
     if r.route_mode == RouteMode::Auto
         && d.kind == DiagramKind::UseCase
-        && [a, b].iter().any(|n| {
-            if n.kind != NodeKind::Actor {
-                return false;
-            }
-            let (body, _) = actor_body(n.layout, &n.name);
-            segment_hits(
-                start,
-                end,
-                Layout::new(
-                    n.layout.pos.x,
-                    body.pos.y + body.size.y,
-                    n.layout.size.x,
-                    (n.layout.size.y - body.size.y).max(1.),
-                ),
-            )
-        })
+        && a.kind == NodeKind::Actor
+        && b.kind == NodeKind::Actor
+        && crosses_actor_label
     {
         return legacy_path(d, r);
     }
     if r.route_mode == RouteMode::Auto
+        && !crosses_actor_label
         && !obstacles(d).any(|n| {
             // Ellipse/actor attachments are inside their rectangular selection bounds.
             let shaped_endpoint = (n.id == r.source || n.id == r.target)
@@ -672,7 +745,57 @@ pub fn path(d: &Diagram, r: &Relation) -> Vec<Point> {
     {
         return simplify(vec![start, end]);
     }
-    orthogonal_route(d, r, a, b, start, end)
+    if r.route_mode == RouteMode::Auto && d.kind == DiagramKind::UseCase {
+        // Once a direct line is blocked, use cardinal attachments rather than
+        // introducing tiny elbows at the ellipse's diagonal anchor.
+        let ports = |node: &Node, authored: ConnectionPoint, toward: Point| {
+            if authored.side != PortSide::Auto {
+                return vec![authored];
+            }
+            if node.kind == NodeKind::Actor {
+                return vec![ConnectionPoint::centered(
+                    if toward.x < node.layout.center().x {
+                        PortSide::Left
+                    } else {
+                        PortSide::Right
+                    },
+                )];
+            }
+            [
+                PortSide::Left,
+                PortSide::Right,
+                PortSide::Top,
+                PortSide::Bottom,
+            ]
+            .map(ConnectionPoint::centered)
+            .to_vec()
+        };
+        let mut best = None;
+        let mut best_cost = f32::INFINITY;
+        for source_port in ports(a, r.source_port, b.layout.center()) {
+            for target_port in ports(b, r.target_port, a.layout.center()) {
+                let mut candidate = r.clone();
+                candidate.source_port = source_port;
+                candidate.target_port = target_port;
+                let s = port_position(a, source_port, b.layout.center());
+                let t = port_position(b, target_port, a.layout.center());
+                let points = orthogonal_route(d, &candidate, a, b, s, t, false);
+                let cost = route_score(d, &candidate, &points);
+                if cost < best_cost {
+                    best_cost = cost;
+                    best = Some((points, candidate, s, t));
+                }
+            }
+        }
+        if let Some((points, candidate, s, t)) = best {
+            return if best_cost < 1_000_000. {
+                points
+            } else {
+                orthogonal_route(d, &candidate, a, b, s, t, true)
+            };
+        }
+    }
+    orthogonal_route(d, r, a, b, start, end, true)
 }
 
 /// Snap a dragged boundary attachment along its edge; node geometry is never changed.
