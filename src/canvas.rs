@@ -16,6 +16,7 @@ pub enum ContextAction {
 }
 #[derive(Default)]
 pub struct CanvasState {
+    pub navigation: crate::viewport::Navigation,
     scene_cache: scene::SceneCache,
     pub selection: HashSet<Id>,
     pub selected_area: Option<Layout>,
@@ -55,13 +56,7 @@ pub fn world_to_screen(p: Point, origin: egui::Pos2, view: View) -> egui::Pos2 {
 }
 pub fn fit(d: &mut Diagram, size: egui::Vec2) {
     if let Some(r) = scene::build(d).bounds() {
-        d.view.zoom = ((size.x - 100.) / r.size.x)
-            .min((size.y - 100.) / r.size.y)
-            .clamp(0.1, 2.);
-        d.view.pan = Point::new(
-            (size.x - r.size.x * d.view.zoom) / 2. - r.pos.x * d.view.zoom,
-            (size.y - r.size.y * d.view.zoom) / 2. - r.pos.y * d.view.zoom,
-        );
+        d.view = crate::viewport::fitted(r, size, crate::viewport::Fit::Screen);
     }
 }
 
@@ -198,36 +193,13 @@ impl CanvasState {
             self.connection = None;
             self.connection_drag = None;
         }
-        if response.hovered() {
-            let (scroll, zoom, mods) =
-                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
-            if let Some(pos) = pointer {
-                let factor = if zoom != 1. {
-                    zoom
-                } else if mods.command || mods.ctrl {
-                    (scroll.y * 0.004).exp()
-                } else {
-                    1.
-                };
-                if factor != 1. {
-                    let w = screen_to_world(pos, origin, d.view);
-                    d.view.zoom = (d.view.zoom * factor).clamp(0.1, 5.);
-                    d.view.pan = Point::new(
-                        pos.x - origin.x - w.x * d.view.zoom,
-                        pos.y - origin.y - w.y * d.view.zoom,
-                    );
-                } else {
-                    d.view.pan.x += scroll.x;
-                    d.view.pan.y += scroll.y;
-                }
-            }
-        }
-        if response.dragged_by(PointerButton::Middle)
-            || response.dragged_by(PointerButton::Secondary)
-        {
-            let delta = ui.input(|i| i.pointer.delta());
-            d.view.pan.x += delta.x;
-            d.view.pan.y += delta.y;
+        let sc = self.scene_cache.get(d);
+        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().wants_keyboard_input();
+        self.navigation
+            .resize(&mut d.view, rect.size(), || sc.bounds());
+        self.navigation.interact(&response, &mut d.view, space);
+        if space && response.dragged_by(PointerButton::Primary) {
+            self.drag = None;
         }
         if self.grid && d.view.zoom > 0.25 {
             let mut spacing = 20. * d.view.zoom;
@@ -244,14 +216,6 @@ impl CanvasState {
                 }
                 x += spacing;
             }
-        }
-        let sc = self.scene_cache.get(d);
-        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().wants_keyboard_input();
-        if response.dragged_by(PointerButton::Primary) && space {
-            let delta = ui.input(|i| i.pointer.delta());
-            d.view.pan.x += delta.x;
-            d.view.pan.y += delta.y;
-            self.drag = None;
         }
         if *tool == Tool::Select
             && response.double_clicked()
@@ -752,7 +716,9 @@ impl CanvasState {
                 ui.separator();
             }
             if ui.button("선택 영역 맞춤").clicked() {
-                fit_selection(d, rect.size(), &self.selection, self.selected_area);
+                if fit_selection(d, rect.size(), &self.selection, self.selected_area) {
+                    self.navigation.fit(crate::viewport::Fit::Manual);
+                }
                 ui.close();
             }
             for (label, action) in [
@@ -767,7 +733,7 @@ impl CanvasState {
                 }
             }
             if ui.button("전체 화면 맞춤").clicked() {
-                fit(d, rect.size());
+                self.navigation.fit(crate::viewport::Fit::Screen);
                 ui.close();
             }
         });

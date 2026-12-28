@@ -10,6 +10,8 @@ const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub struct FileRevision(Vec<u8>);
 pub struct OpenedFile {
+    pub official: Option<crate::official::Render>,
+    pub source_kind: Option<DiagramKind>,
     pub diagram: Diagram,
     /// Editable source without the presentation comment.
     pub source: String,
@@ -42,7 +44,8 @@ pub fn load(path: &Path) -> Result<OpenedFile, String> {
     let source = presentation::strip(text);
     let hint = presentation::kind_hint(text)?;
     let inferred = plantuml::parse(&source);
-    let mut diagram = match inferred {
+    let inferred_kind = inferred.as_ref().ok().map(|d| d.kind);
+    let parsed = match inferred {
         Ok(d) if d.nodes.is_empty() && d.sequence.participants.is_empty() && hint.is_some() => {
             plantuml::parse_as(&source, hint.unwrap())
         }
@@ -51,9 +54,18 @@ pub fn load(path: &Path) -> Result<OpenedFile, String> {
             Some(kind) => plantuml::parse_as(&source, kind),
             None => Err(original),
         },
-    }
-    .map_err(|e| e.to_string())?;
-    presentation::restore(text, &mut diagram)?;
+    };
+    let (mut diagram, official) = match parsed {
+        Ok(mut diagram) => {
+            presentation::restore(text, &mut diagram)?;
+            plantuml::enclose_children(&mut diagram);
+            (diagram, None)
+        }
+        Err(native) => {
+            let render = crate::official::fallback(&source, native).map_err(|e| e.to_string())?;
+            (Diagram::new(DiagramKind::UseCase, "Untitled"), Some(render))
+        }
+    };
     diagram.name = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -61,6 +73,9 @@ pub fn load(path: &Path) -> Result<OpenedFile, String> {
         .into();
     validate_diagram(&diagram)?;
     Ok(OpenedFile {
+        source_kind: (official.is_none() && inferred_kind != Some(diagram.kind))
+            .then_some(diagram.kind),
+        official,
         diagram,
         source,
         revision: FileRevision(bytes),
@@ -87,6 +102,14 @@ pub fn save(
         return Err("소스와 그래픽 내용이 다릅니다. 먼저 코드를 적용하세요".into());
     }
     let content = presentation::attach(source, diagram)?;
+    save_source(path, &content, expected)
+}
+pub(crate) fn save_source(
+    path: &Path,
+    content: &str,
+    expected: Option<&FileRevision>,
+) -> Result<FileRevision, String> {
+    check_extension(path)?;
     if content.len() > MAX_FILE_BYTES {
         return Err("파일이 8 MiB 제한을 초과했습니다".into());
     }
@@ -100,7 +123,7 @@ pub fn save(
         }
     }
     atomic_write(path, content.as_bytes())?;
-    Ok(FileRevision(content.into_bytes()))
+    Ok(FileRevision(content.as_bytes().to_vec()))
 }
 pub(crate) fn rename_file(old: &Path, new: &Path, expected: &FileRevision) -> Result<(), String> {
     check_extension(new)?;

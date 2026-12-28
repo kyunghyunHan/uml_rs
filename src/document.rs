@@ -4,7 +4,17 @@ use crate::{
     source_editor::Draft, storage,
 };
 use std::path::{Path, PathBuf};
+struct RenderJob {
+    source: String,
+    check_only: bool,
+    job: std::thread::JoinHandle<Result<crate::official::Render, crate::plantuml::Error>>,
+}
+
 pub struct Document {
+    pending: Option<RenderJob>,
+    pub official: Option<crate::official::Render>,
+    pub jump_line: Option<usize>,
+    native_applied: bool,
     pub workspace: Workspace,
     pub source: Draft,
     pub source_kind: Option<DiagramKind>,
@@ -25,16 +35,22 @@ impl Document {
     }
     pub fn from_diagram(diagram: Diagram) -> Self {
         let source = Draft::from_diagram(&diagram);
+        let mut canvas = CanvasState::new();
+        canvas.navigation.fit(crate::viewport::Fit::Screen);
         let mut workspace = Workspace::new("session", diagram.kind, &diagram.name);
         workspace.diagrams = vec![diagram];
         let mut properties = PropertiesState::default();
         properties.puml_only = true;
         Self {
             workspace,
+            official: None,
+            pending: None,
+            jump_line: None,
+            native_applied: true,
             source,
             source_kind: None,
             path: None,
-            canvas: CanvasState::new(),
+            canvas,
             properties,
             history: History::default(),
             suggested_name: None,
@@ -49,7 +65,9 @@ impl Document {
         let loaded = storage::load(path)?;
         let mut document = Self::from_diagram(loaded.diagram);
         document.source = Draft::from_text(loaded.source.clone(), document.diagram());
-        document.source_kind = Some(document.diagram().kind);
+        document.native_applied = loaded.official.is_none();
+        document.official = loaded.official;
+        document.source_kind = loaded.source_kind;
         document.saved_source = loaded.source;
         document.saved_model = Some(document.workspace.clone());
         document.path = Some(path.to_owned());
@@ -117,15 +135,133 @@ impl Document {
         {
             self.transaction = Some(before);
         }
-        self.source.synchronize(&self.workspace.diagrams[0]);
+        if self.native_applied {
+            self.source.synchronize(&self.workspace.diagrams[0]);
+        }
     }
     pub fn commit(&mut self) {
         if let Some(before) = self.transaction.take() {
             self.history.record(before, &self.workspace);
         }
     }
-    pub fn apply(&mut self) -> bool {
+    pub(crate) fn rendering(&self) -> bool {
+        self.pending.is_some()
+    }
+    // The editor stays responsive while Java starts. Never install a result
+    // against a newer draft, a changed model, or another tab.
+    pub(crate) fn request_render(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        force: bool,
+        check_only: bool,
+    ) -> bool {
+        if self.rendering() {
+            return false;
+        }
+        if !force && self.official.is_none() {
+            let ok = if check_only {
+                self.source.check_as(self.source_kind)
+            } else {
+                self.apply_native(false)
+            };
+            if ok {
+                return true;
+            }
+        }
+        if let Err(e) = crate::official::validate_block(&self.source.text) {
+            self.source.error = Some(e);
+            return false;
+        }
         self.commit();
+        let source = self.source.text.clone();
+        let text = source.clone();
+        let ctx = ctx.clone();
+        self.source.error = None;
+        let prefer_compact = !force && self.official.as_ref().is_none_or(|r| r.prefers_compact());
+        self.pending = Some(RenderJob {
+            source,
+            check_only,
+            job: std::thread::spawn(move || {
+                let result = if prefer_compact {
+                    crate::official::automatic(&text)
+                } else {
+                    crate::official::render(&text)
+                };
+                ctx.request_repaint();
+                result
+            }),
+        });
+        false
+    }
+    pub(crate) fn poll_render(&mut self) -> Option<&'static str> {
+        if !self.pending.as_ref()?.job.is_finished() {
+            return None;
+        }
+        let pending = self.pending.take()?;
+        if pending.source != self.source.text || (!pending.check_only && self.source.conflict) {
+            return Some("편집 내용이 바뀌었습니다. 다시 적용하세요");
+        }
+        let Ok(result) = pending.job.join() else {
+            return Some("PlantUML 렌더링 작업 실패");
+        };
+        if pending.check_only {
+            self.source.error = result.err();
+            Some(if self.source.error.is_none() {
+                "구문 검사 통과"
+            } else {
+                "구문 검사 실패"
+            })
+        } else if self.accept_render(result) {
+            Some("공식 PlantUML 적용 완료")
+        } else {
+            Some("PlantUML 적용 실패")
+        }
+    }
+    pub fn apply_official(&mut self) -> bool {
+        self.pending = None;
+        self.commit();
+        let result = crate::official::render(&self.source.text);
+        self.accept_render(result)
+    }
+    fn accept_render(
+        &mut self,
+        result: Result<crate::official::Render, crate::plantuml::Error>,
+    ) -> bool {
+        match result {
+            Ok(mut render) => {
+                if let Some(previous) = &self.official {
+                    render.restore_navigation(previous);
+                }
+                // Keep matching object IDs and layout metadata for representable edits.
+                if self.source.dirty() && !self.apply_native(false) {
+                    self.native_applied = false;
+                    self.source_kind = None;
+                }
+                self.source = Draft::from_text(self.source.text.clone(), self.diagram());
+                self.official = Some(render);
+                self.canvas.clear();
+                true
+            }
+            Err(e) => {
+                self.source.error = Some(e);
+                false
+            }
+        }
+    }
+    pub fn apply(&mut self) -> bool {
+        self.pending = None;
+        if self.official.is_some() {
+            if self.official.as_ref().is_some_and(|r| r.prefers_compact()) {
+                let result = crate::official::automatic(&self.source.text);
+                return self.accept_render(result);
+            }
+            return self.apply_official();
+        }
+        self.apply_native(true)
+    }
+    pub fn apply_native(&mut self, fallback: bool) -> bool {
+        self.commit();
+        self.pending = None;
         let before = self.workspace.clone();
         let parsed = match self.source_kind {
             Some(kind) => crate::plantuml::parse_as(&self.source.text, kind),
@@ -133,6 +269,10 @@ impl Document {
         };
         let parsed = match parsed {
             Ok(d) => d,
+            Err(e) if fallback => {
+                let result = crate::official::fallback(&self.source.text, e);
+                return self.accept_render(result);
+            }
             Err(e) => {
                 self.source.error = Some(e);
                 return false;
@@ -149,28 +289,47 @@ impl Document {
             self.workspace.diagrams[0] = parsed;
             self.source = Draft::from_text(text, self.diagram());
         }
-        self.history.record(before, &self.workspace);
+        if self.native_applied {
+            self.history.record(before, &self.workspace);
+        } else {
+            self.history = History::default();
+        }
+        self.native_applied = true;
+        self.official = None;
+        self.canvas.navigation.refresh();
         self.suppress_frame = true;
         self.canvas.clear();
         true
     }
     pub fn undo(&mut self) {
+        if self.official.is_some() {
+            return;
+        }
         self.suppress_frame = true;
         self.commit();
         self.history.undo(&mut self.workspace);
         self.canvas.clear();
-        self.source.synchronize(&self.workspace.diagrams[0]);
+        if self.native_applied {
+            self.source.synchronize(&self.workspace.diagrams[0]);
+        }
     }
     pub fn redo(&mut self) {
+        if self.official.is_some() {
+            return;
+        }
         self.suppress_frame = true;
         self.commit();
         self.history.redo(&mut self.workspace);
         self.canvas.clear();
-        self.source.synchronize(&self.workspace.diagrams[0]);
+        if self.native_applied {
+            self.source.synchronize(&self.workspace.diagrams[0]);
+        }
     }
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
         self.commit();
-        self.source.synchronize(&self.workspace.diagrams[0]);
+        if self.native_applied {
+            self.source.synchronize(&self.workspace.diagrams[0]);
+        }
         if self.source.dirty() {
             if self.source.conflict {
                 return Err(
@@ -192,7 +351,11 @@ impl Document {
         } else {
             None
         };
-        let revision = storage::save(path, &self.source.text, self.diagram(), expected)?;
+        let revision = if self.native_applied {
+            storage::save(path, &self.source.text, self.diagram(), expected)?
+        } else {
+            storage::save_source(path, &self.source.text, expected)?
+        };
         self.path = Some(path.to_owned());
         self.revision = Some(revision);
         self.saved_model = Some(self.workspace.clone());

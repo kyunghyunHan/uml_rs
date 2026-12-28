@@ -25,7 +25,13 @@ fn main() {
     let path = args.get(1).expect("output PNG path");
     let index: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(0);
     let small = args.iter().any(|a| a == "--small");
-    let (width, height) = if small { (820, 620) } else { (1440, 900) };
+    let (width, height) = if args.iter().any(|a| a == "--portrait") {
+        (640, 1000)
+    } else if small {
+        (820, 620)
+    } else {
+        (1440, 900)
+    };
     let ctx = egui::Context::default();
     let mut app = uml_studio::app::UmlApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
     if args.iter().any(|a| a == "--dark") {
@@ -44,7 +50,11 @@ fn main() {
     };
     let diagram = uml_studio::plantuml::parse(source).unwrap();
     let selected = diagram.nodes.first().map(|n| n.id);
-    app.set_diagram(diagram);
+    if let Some(file) = args.iter().find_map(|s| s.strip_prefix("--file=")) {
+        app.open_path(std::path::Path::new(file)).unwrap();
+    } else {
+        app.set_diagram(diagram);
+    }
     if args.iter().any(|a| a == "--inspector")
         && let Some(id) = selected
     {
@@ -70,6 +80,29 @@ fn main() {
             app.inspect_element(id);
         }
         let mut events = vec![];
+        if let Some(label) = args.iter().find_map(|s| s.strip_prefix("--click=")) {
+            if tick == 5 {
+                menu_pos = Some(
+                    shapes
+                        .iter()
+                        .find_map(|s: &egui::epaint::ClippedShape| text_center(&s.shape, label))
+                        .expect("snapshot button"),
+                );
+            }
+            if let Some(pos) = menu_pos {
+                if tick == 6 {
+                    events.push(egui::Event::PointerMoved(pos));
+                }
+                if tick == 7 || tick == 8 {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: tick == 7,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+        }
         if args.iter().any(|a| a == "--relation-menu") {
             if tick == 6 {
                 menu_pos = shapes
@@ -113,7 +146,7 @@ fn main() {
             },
             |ctx| app.update(ctx, &mut frame),
         );
-        if tick == 4 {
+        if tick == 4 && !args.iter().any(|a| a.starts_with("--file=")) {
             app.fit_active();
         }
         for (id, delta) in output.textures_delta.set {

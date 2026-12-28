@@ -64,7 +64,7 @@ fn references(text: &str, line: usize) -> Result<Vec<Reference>, Error> {
 }
 pub(super) struct Prepared {
     pub source: String,
-    preamble: Preamble,
+    pub(super) preamble: Preamble,
     notes: Vec<Note>,
 }
 fn error(line: usize, message: impl Into<String>) -> Error {

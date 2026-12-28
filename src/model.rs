@@ -942,7 +942,7 @@ impl Workspace {
         for d in &self.diagrams {
             insert(d.id)?;
             if !d.view.zoom.is_finite()
-                || !(0.1..=5.).contains(&d.view.zoom)
+                || !(crate::viewport::MIN_ZOOM..=crate::viewport::MAX_ZOOM).contains(&d.view.zoom)
                 || !d.view.pan.x.is_finite()
                 || !d.view.pan.y.is_finite()
             {

@@ -1,13 +1,23 @@
 use std::path::{Path, PathBuf};
 use uml_studio::{app::UmlApp, scene, storage};
 fn command(args: &[String]) -> Result<bool, String> {
+    let force = args.first().is_some_and(|s| s == "--official");
+    let args = if force { &args[1..] } else { args };
+    if force
+        && !matches!(
+            args.first().map(String::as_str),
+            Some("--check" | "--export" | "--export-svg")
+        )
+    {
+        return Err("--official은 --check, --export, --export-svg와 함께 사용하세요".into());
+    }
     let Some(flag) = args.first().map(String::as_str) else {
         return Ok(false);
     };
     match flag {
         "--help" | "-h" => {
             println!(
-                "PlantUML Studio\n  uml-studio [file.puml]\n  uml-studio --check file.puml\n  uml-studio --export file.puml output.png\n  uml-studio --export-svg file.puml output.svg\n  uml-studio --example output.puml"
+                "PlantUML Studio\n  uml-studio [file.puml]\n  uml-studio [--official] --check file.puml\n  uml-studio [--official] --export file.puml output.png\n  uml-studio [--official] --export-svg file.puml output.svg\n  uml-studio --example output.puml"
             );
         }
         "--example" => {
@@ -21,8 +31,19 @@ fn command(args: &[String]) -> Result<bool, String> {
         }
         "--check" | "--export" | "--export-svg" => {
             let path = Path::new(args.get(1).ok_or("입력 .puml 경로가 필요합니다")?);
-            let file = storage::load(path)?;
-            if flag == "--check" {
+            let mut file = storage::load(path)?;
+            if force && file.official.is_none() {
+                file.official =
+                    Some(uml_studio::official::render(&file.source).map_err(|e| e.to_string())?);
+            }
+            if force && let Some(render) = &mut file.official {
+                render.select_compact(false);
+            }
+            if flag == "--check"
+                && let Some(render) = &file.official
+            {
+                println!("OK · {} · PlantUML · {}", path.display(), render.kind);
+            } else if flag == "--check" {
                 println!(
                     "OK · {} · {} · {} nodes · {} relations/messages",
                     path.display(),
@@ -39,6 +60,11 @@ fn command(args: &[String]) -> Result<bool, String> {
                     .is_some_and(|s| s.eq_ignore_ascii_case(extension))
                 {
                     return Err(format!("출력 파일은 .{extension} 확장자를 사용하세요"));
+                }
+                if let Some(render) = file.official {
+                    render.export(output, flag == "--export-svg")?;
+                    println!("Saved {}", output.display());
+                    return Ok(true);
                 }
                 let drawing = scene::build(&file.diagram);
                 let options = scene::ExportOptions::default();
@@ -68,24 +94,18 @@ fn main() -> eframe::Result<()> {
         }
     }
     let initial = args.first().map(PathBuf::from);
-    if let Some(path) = &initial
-        && let Err(e) = storage::load(path)
-    {
-        eprintln!("{e}");
-        std::process::exit(1);
-    }
     eframe::run_native(
         "PlantUML Studio",
         eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([1440., 920.])
-                .with_min_inner_size([800., 560.]),
+                .with_min_inner_size([540., 560.]),
             ..Default::default()
         },
         Box::new(move |cc| {
             let mut app = UmlApp::new(cc);
             if let Some(path) = &initial {
-                let _ = app.open_path(path);
+                app.open_path(path).map_err(std::io::Error::other)?;
             }
             Ok(Box::new(app))
         }),

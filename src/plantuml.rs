@@ -2,6 +2,7 @@
 pub(crate) mod common;
 mod extended;
 pub mod style;
+pub(crate) mod usecase_layout;
 use crate::model::*;
 pub(crate) use extended::participant_alias;
 use std::collections::{HashMap, HashSet};
@@ -347,9 +348,16 @@ pub fn parse_as(source: &str, kind: DiagramKind) -> Result<Diagram, Error> {
     let mut diagram = if kind != DiagramKind::UseCase {
         extended::parse(&prepared.source, kind)?
     } else {
-        parse_usecase(&prepared.source)?
+        let mut d = parse_usecase(&prepared.source)?;
+        // Layout needs the flow and spacing before note attachment resolution.
+        d.preamble = prepared.preamble.clone();
+        if !usecase_layout::native(&mut d) {
+            auto_layout(&mut d);
+        }
+        d
     };
     prepared.finish(&mut diagram)?;
+    enclose_children(&mut diagram);
     if diagram.nodes.iter().any(|n| {
         [
             n.layout.pos.x,
@@ -568,7 +576,6 @@ fn parse_usecase(source: &str) -> Result<Diagram, Error> {
             .add_relation(relation)
             .map_err(|e| tokens[1].error(e))?;
     }
-    auto_layout(&mut diagram);
     Ok(diagram)
 }
 
@@ -585,13 +592,20 @@ fn auto_layout(diagram: &mut Diagram) {
             })
             .map(|(i, _)| i)
             .collect();
+        // Fewer columns leave unobstructed horizontal paths from actors.
+        let columns = if actors_left {
+            children.len().div_ceil(6).clamp(1, 3)
+        } else {
+            3
+        };
+        let gap = if actors_left { 70. } else { 45. };
         let mut y = origin.y + 50.;
         let mut width: f32 = 0.;
         let mut row_height: f32 = 0.;
         let mut x = origin.x + 40.;
         for (count, i) in children.into_iter().enumerate() {
-            if count % 3 == 0 && count > 0 {
-                y += row_height + 45.;
+            if count % columns == 0 && count > 0 {
+                y += row_height + gap;
                 x = origin.x + 40.;
                 row_height = 0.;
             }
@@ -603,7 +617,7 @@ fn auto_layout(diagram: &mut Diagram) {
                 nodes[i].reflow();
             }
             let size = nodes[i].layout.size;
-            x += size.x + 45.;
+            x += size.x + gap;
             row_height = row_height.max(size.y);
             width = width.max(x - origin.x);
         }
@@ -644,20 +658,85 @@ fn auto_layout(diagram: &mut Diagram) {
         );
     }
     if actors_left {
-        let count = diagram
+        let centers: HashMap<_, _> = diagram
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Actor && n.boundary.is_none())
-            .count();
-        let spacing = (size.y / count as f32).max(180.);
-        for (index, actor) in diagram
+            .filter(|n| n.kind == NodeKind::UseCase)
+            .map(|n| (n.id, n.layout.center().y))
+            .collect();
+        let mut destinations: HashMap<Id, Vec<f32>> = HashMap::new();
+        for r in &diagram.relations {
+            for (actor, target) in [(r.source, r.target), (r.target, r.source)] {
+                if let Some(y) = centers.get(&target) {
+                    destinations.entry(actor).or_default().push(*y);
+                }
+            }
+        }
+        let mut actors: Vec<_> = diagram
             .nodes
             .iter_mut()
             .filter(|n| n.kind == NodeKind::Actor && n.boundary.is_none())
-            .enumerate()
-        {
-            actor.layout.pos = Point::new(20., 50. + index as f32 * spacing);
+            .collect();
+        let spacing = (size.y / actors.len() as f32).max(180.);
+        let center = |id: &Id| {
+            destinations
+                .get(id)
+                .map(|ys| ys.iter().sum::<f32>() / ys.len() as f32)
+        };
+        actors.sort_by(|a, b| {
+            center(&a.id)
+                .unwrap_or(f32::MAX)
+                .total_cmp(&center(&b.id).unwrap_or(f32::MAX))
+        });
+        let mut top = 30_f32;
+        for (i, actor) in actors.into_iter().enumerate() {
             actor.reflow();
+            let y = center(&actor.id).unwrap_or((i as f32 + 0.5) * spacing);
+            actor.layout.pos = Point::new(20., top.max(y - actor.layout.size.y / 2.));
+            top = actor.layout.pos.y + actor.layout.size.y + 40.;
+        }
+    }
+}
+
+/// Repack on explicit request only. Preserve manual layouts on normal edits.
+pub fn rearrange(diagram: &mut Diagram) {
+    if diagram.kind == DiagramKind::UseCase {
+        if !usecase_layout::native(diagram) {
+            auto_layout(diagram);
+        }
+        common::position_notes(diagram);
+        enclose_children(diagram);
+    }
+}
+
+/// Propagate bounds from leaves to roots, independently of declaration order.
+pub fn enclose_children(d: &mut Diagram) {
+    if d.kind != DiagramKind::UseCase || !d.nodes.iter().any(|n| n.boundary.is_some()) {
+        return;
+    }
+    let indices: HashMap<_, _> = d.nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    let mut remaining = vec![0usize; d.nodes.len()];
+    for n in &d.nodes {
+        if let Some(&p) = n.boundary.as_ref().and_then(|id| indices.get(id)) {
+            remaining[p] += 1;
+        }
+    }
+    let mut ready: Vec<_> = (0..d.nodes.len()).filter(|&i| remaining[i] == 0).collect();
+    while let Some(i) = ready.pop() {
+        let child = &d.nodes[i];
+        let Some(&p) = child.boundary.as_ref().and_then(|id| indices.get(id)) else {
+            continue;
+        };
+        let c = child.layout;
+        let b = &mut d.nodes[p].layout;
+        let right = (b.pos.x + b.size.x).max(c.pos.x + c.size.x + 20.);
+        let bottom = (b.pos.y + b.size.y).max(c.pos.y + c.size.y + 20.);
+        b.pos.x = b.pos.x.min(c.pos.x - 20.);
+        b.pos.y = b.pos.y.min(c.pos.y - 40.);
+        b.size = Point::new(right - b.pos.x, bottom - b.pos.y);
+        remaining[p] -= 1;
+        if remaining[p] == 0 {
+            ready.push(p);
         }
     }
 }
@@ -1114,9 +1193,14 @@ pub fn apply(current: &mut Diagram, source: &str) -> Result<(), Error> {
         parsed.sequence.normalize();
         current.sequence = parsed.sequence;
     }
+    let changed_flow = current.preamble.direction != parsed.preamble.direction;
     current.preamble = parsed.preamble;
     current.nodes = parsed.nodes;
     current.relations = parsed.relations;
+    if changed_flow && current.kind == DiagramKind::UseCase {
+        rearrange(current);
+    }
     common::position_notes(current);
+    enclose_children(current);
     Ok(())
 }

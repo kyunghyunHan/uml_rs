@@ -402,10 +402,13 @@ fn draw_note(s: &mut Scene, n: &Node) {
 }
 
 pub fn build(d: &Diagram) -> Scene {
+    build_routed(d, None)
+}
+pub(crate) fn build_routed(d: &Diagram, paths: Option<&HashMap<Id, Vec<Point>>>) -> Scene {
     let mut scene = if d.kind == DiagramKind::Sequence {
         sequence_scene(&d.sequence)
     } else {
-        graph_scene(d)
+        graph_scene(d, paths)
     };
     if d.kind == DiagramKind::Sequence {
         for n in d.nodes.iter().filter(|n| n.kind == NodeKind::Note) {
@@ -514,10 +517,26 @@ fn aligned_x(d: &Diagram, word: &str, bounds: Layout, text_width: f32) -> f32 {
         _ => bounds.pos.x + (bounds.size.x - text_width) / 2.,
     }
 }
-fn graph_scene(d: &Diagram) -> Scene {
+fn graph_scene(d: &Diagram, paths: Option<&HashMap<Id, Vec<Point>>>) -> Scene {
     let mut prepared = d.clone();
-    for n in &mut prepared.nodes {
-        n.reflow();
+    if d.kind == DiagramKind::UseCase {
+        // Keep the source and model intact. Only coalesce identical dependency
+        // glyphs, never a reverse edge or an association with the same ends.
+        let mut seen = std::collections::HashSet::new();
+        prepared.relations.retain(|r| {
+            !matches!(r.kind, RelationKind::Include | RelationKind::Extend)
+                || seen.insert((
+                    r.source,
+                    r.target,
+                    r.kind == RelationKind::Extend,
+                    r.name.clone(),
+                ))
+        });
+    }
+    if paths.is_none() {
+        for n in &mut prepared.nodes {
+            n.reflow();
+        }
     }
     let d = &prepared;
     let mut s = Scene::default();
@@ -540,7 +559,12 @@ fn graph_scene(d: &Diagram) -> Scene {
     let relation_paths: Vec<_> = d
         .relations
         .iter()
-        .map(|r| crate::routing::path(d, r))
+        .map(|r| {
+            paths
+                .and_then(|map| map.get(&r.id))
+                .cloned()
+                .unwrap_or_else(|| crate::routing::path(d, r))
+        })
         .collect();
     let segments: Vec<_> = relation_paths
         .iter()
@@ -585,8 +609,16 @@ fn graph_scene(d: &Diagram) -> Scene {
                 lines.iter().map(|s| text_width(s, 13.)).fold(0., f32::max),
                 lines.len() as f32 * 22.,
             );
-            let origin =
-                crate::routing::label_position_avoiding(d, pts, size, &occupied, &segments);
+            let origin = if paths.is_some()
+                && pts.len() == 2
+                && (start.x - end.x).abs() < 0.1
+                && matches!(r.kind, RelationKind::Extend | RelationKind::Include)
+                && (start.y - end.y).abs() > size.y + 16.
+            {
+                Point::new(start.x + 10., (start.y + end.y - size.y) / 2.)
+            } else {
+                crate::routing::label_position_avoiding(d, pts, size, &occupied, &segments)
+            };
             occupied.push(Layout::new(origin.x, origin.y, size.x, size.y));
             for (i, line) in lines.into_iter().enumerate() {
                 relation_labels.push((

@@ -16,6 +16,9 @@ cargo run --release --locked --example app_icon -- "$out/UmlStudio.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 iconutil -c icns "$out/UmlStudio.iconset" -o "$app/Contents/Resources/UmlStudio.icns"
 cp target/release/uml-studio "$app/Contents/MacOS/uml-studio"
+if [[ -f target/plantuml.jar ]]; then
+  cp target/plantuml.jar "$app/Contents/Resources/plantuml.jar"
+fi
 cp -R "$out/ThirdPartyLicenses" "$app/Contents/Resources/"
 cp assets/NanumGothic-OFL.txt "$app/Contents/Resources/"
 cp docs/dependency-licenses.csv docs/third-party-notices.md "$app/Contents/Resources/"

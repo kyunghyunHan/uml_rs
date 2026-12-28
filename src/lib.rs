@@ -18,6 +18,8 @@ pub mod palette;
 pub mod properties;
 
 pub mod document;
+pub mod official;
 pub mod plantuml;
 pub mod presentation;
 pub mod source_editor;
+pub mod viewport;

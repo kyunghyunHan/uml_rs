@@ -1,11 +1,12 @@
 use crate::{
-    canvas::{self, Tool},
+    canvas::Tool,
     commands::Clipboard,
     document::Document,
     model::*,
     properties::{self, Catalog},
     scene::{self, ExportOptions},
     storage::Preferences,
+    viewport::Fit,
 };
 use eframe::egui::{self, Key, RichText};
 use std::path::Path;
@@ -50,6 +51,8 @@ pub struct UmlApp {
     export_options: ExportOptions,
     allow_close: bool,
     canvas_size: egui::Vec2,
+    fullscreen: bool,
+    previous_fullscreen: bool,
     blocked: bool,
     next_untitled: usize,
     focus_source: bool,
@@ -91,6 +94,8 @@ impl UmlApp {
             export_options: ExportOptions::default(),
             allow_close: false,
             canvas_size: egui::vec2(800., 600.),
+            fullscreen: false,
+            previous_fullscreen: false,
             blocked: false,
             next_untitled: 1,
             focus_source: false,
@@ -133,7 +138,11 @@ impl UmlApp {
     }
     pub fn fit_active(&mut self) {
         if let Some(doc) = self.documents.get_mut(self.active) {
-            canvas::fit(doc.diagram_mut(), self.canvas_size);
+            if let Some(render) = &mut doc.official {
+                render.fit(Fit::Screen);
+            } else {
+                doc.canvas.navigation.fit(Fit::Screen);
+            }
         }
     }
     fn open(&mut self) {
@@ -213,9 +222,10 @@ impl UmlApp {
     fn toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("main-toolbar").frame(crate::theme::toolbar_frame(ctx)).show(ctx, |ui| {
             if self.blocked { ui.disable(); }
+            if ui.available_width()<1010.{crate::viewport::compact_spacing(ui);}
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("PLANTUML STUDIO").strong().color(crate::theme::ui_color(ui, crate::theme::BLUE_TEXT)));
-                ui.label(RichText::new("PlantUML Editor").small().color(ui.visuals().weak_text_color()));
+                if ui.available_width()>900.{ui.label(RichText::new("PlantUML Editor").small().color(ui.visuals().weak_text_color()));}
                 ui.separator();
                 ui.menu_button("파일", |ui| {
                     if ui.button("새 .puml 파일    ⌘N").clicked() { self.new_dialog = true; ui.close(); }
@@ -229,18 +239,21 @@ impl UmlApp {
                 if ui.button("열기").clicked() { self.open(); }
                 if ui.add_enabled(!self.documents.is_empty(), egui::Button::new("저장")).clicked() { self.save(self.active, false); }
                 if let Some(doc) = self.documents.get_mut(self.active) {
+                    if doc.official.is_none() {
                     if ui.add_enabled(doc.history.can_undo(), egui::Button::new("실행 취소")).clicked() { doc.undo(); }
                     if ui.add_enabled(doc.history.can_redo(), egui::Button::new("다시 실행")).clicked() { doc.redo(); }
+                    }
                     ui.separator();
                     ui.selectable_value(&mut self.view, ViewMode::Split, "분할");
                     ui.selectable_value(&mut self.view, ViewMode::Source, "코드");
                     ui.selectable_value(&mut self.view, ViewMode::Diagram, "그래픽");
-                    ui.toggle_value(&mut self.show_properties, "속성");
+                    if doc.official.is_none(){ui.toggle_value(&mut self.show_properties, "속성");}
                     if ui.button("이미지 내보내기").clicked() { self.show_export = true; }
                 }
                 ui.menu_button("보기", |ui| {
+                    if ui.add_enabled(!self.documents.is_empty(),egui::Button::new("전체 화면    F11")).clicked(){self.fullscreen=true;ui.close();}
                     if ui.checkbox(&mut self.prefs.dark_mode, "다크 테마").changed() { crate::theme::apply_mode(ctx, self.prefs.dark_mode); self.prefs.persist(); }
-                    if ui.button("지원 문법").clicked() { self.error = Some("PlantUML 부분집합을 지원합니다. Use Case, Class, 기본 Sequence, 평면 State Machine. 제목·스타일 보존·노트·패키지를 지원합니다. 원격 include·시퀀스 활성/프래그먼트·복합 상태 등은 아직 지원하지 않습니다. 자세한 문법은 README를 확인하세요.".into()); ui.close(); }
+                    if ui.button("지원 문법").clicked() { self.error = Some("객체 편집은 Use Case, Class, 기본 Sequence, 평면 State Machine을 지원합니다. 그 밖의 문법은 로컬 공식 PlantUML 엔진으로 자동 전환합니다. 공식 모드에서는 소스를 편집하고 Apply하세요. 외부 파일과 네트워크 접근은 제한됩니다.".into()); ui.close(); }
                 });
             });
         });
@@ -259,13 +272,19 @@ impl UmlApp {
                         } else {
                             "저장됨"
                         });
-                        ui.small(doc.diagram().kind.label());
-                        ui.small(format!(
-                            "요소 {} · 연결 {} · {:.0}%",
-                            doc.diagram().nodes.len() + doc.diagram().sequence.participants.len(),
-                            doc.diagram().relations.len() + doc.diagram().sequence.messages.len(),
-                            doc.diagram().view.zoom * 100.
-                        ));
+                        if let Some(render) = &doc.official {
+                            ui.small(format!("PlantUML · {}", render.kind));
+                        } else {
+                            ui.small(doc.diagram().kind.label());
+                            ui.small(format!(
+                                "요소 {} · 연결 {} · {:.0}%",
+                                doc.diagram().nodes.len()
+                                    + doc.diagram().sequence.participants.len(),
+                                doc.diagram().relations.len()
+                                    + doc.diagram().sequence.messages.len(),
+                                doc.diagram().view.zoom * 100.
+                            ));
+                        }
                     }
                     ui.label(egui::RichText::new(&self.status).small())
                         .on_hover_text(&self.status);
@@ -383,13 +402,18 @@ impl UmlApp {
             if self.blocked {
                 ui.disable();
             }
-            ui.horizontal(|ui| {
+            crate::viewport::compact_spacing(ui);
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("SOURCE")
                         .strong()
                         .color(crate::theme::ui_color(ui, crate::theme::BLUE_TEXT)),
                 );
                 ui.label(RichText::new("PlantUML").small());
+                if doc.rendering() {
+                    ui.spinner();
+                    ui.small("렌더링 중");
+                }
                 if doc.source.dirty() {
                     ui.label(
                         RichText::new("미적용")
@@ -397,20 +421,19 @@ impl UmlApp {
                             .color(ui.visuals().warn_fg_color),
                     );
                 }
+                egui::ComboBox::from_id_salt(("source-kind", document_id))
+                    .selected_text(
+                        doc.source_kind
+                            .map(DiagramKind::label)
+                            .unwrap_or("종류 자동 감지"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut doc.source_kind, None, "종류 자동 감지");
+                        for kind in DiagramKind::ALL {
+                            ui.selectable_value(&mut doc.source_kind, Some(kind), kind.label());
+                        }
+                    });
             });
-            egui::ComboBox::from_id_salt(("source-kind", document_id))
-                .selected_text(
-                    doc.source_kind
-                        .map(DiagramKind::label)
-                        .unwrap_or("종류 자동 감지"),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut doc.source_kind, None, "종류 자동 감지");
-                    for kind in DiagramKind::ALL {
-                        ui.selectable_value(&mut doc.source_kind, Some(kind), kind.label());
-                    }
-                });
-            ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button("Apply")
@@ -419,17 +442,28 @@ impl UmlApp {
                 {
                     apply = true;
                 }
-                if ui.button("검사").clicked() && doc.source.check_as(doc.source_kind) {
+                if ui.button("검사").clicked() && doc.request_render(ctx, false, true) {
                     self.status = "구문 검사 통과".into();
                 }
                 if ui.button("복사").clicked() {
                     ctx.copy_text(doc.source.text.clone());
                     self.status = "PlantUML 코드 복사됨".into();
                 }
-                if ui
-                    .button("재생성")
-                    .on_hover_text("현재 그래픽에서 코드를 다시 생성")
+                if doc.official.is_some() {
+                    if ui.button("객체 편집으로 전환").clicked() {
+                        doc.apply_native(false);
+                    }
+                } else if ui
+                    .add_enabled(!doc.source.conflict, egui::Button::new("공식 렌더링"))
                     .clicked()
+                {
+                    doc.request_render(ctx, true, false);
+                }
+                if doc.official.is_none()
+                    && ui
+                        .button("재생성")
+                        .on_hover_text("현재 그래픽에서 코드를 다시 생성")
+                        .clicked()
                 {
                     refresh = true;
                 }
@@ -454,7 +488,7 @@ impl UmlApp {
                     ));
                 }
             }
-            if !style_warnings.is_empty() {
+            if doc.official.is_none() && !style_warnings.is_empty() {
                 ui.collapsing(
                     format!("스타일 안내 {}개 · 원문 보존", style_warnings.len()),
                     |ui| {
@@ -497,6 +531,42 @@ impl UmlApp {
                                 .desired_rows(40)
                                 .layouter(&mut layouter),
                         );
+                        if let Some(line) = doc.jump_line.take() {
+                            let start = doc
+                                .source
+                                .text
+                                .split_inclusive('\n')
+                                .take(line - 1)
+                                .map(|s| s.chars().count())
+                                .sum::<usize>();
+                            let end = start
+                                + doc
+                                    .source
+                                    .text
+                                    .lines()
+                                    .nth(line - 1)
+                                    .unwrap_or("")
+                                    .chars()
+                                    .count();
+                            if let Some(mut state) = egui::TextEdit::load_state(ctx, response.id) {
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(
+                                        egui::text::CCursor::new(start),
+                                        egui::text::CCursor::new(end),
+                                    )));
+                                state.store(ctx, response.id);
+                                response.request_focus();
+                                let h = ui.text_style_height(&egui::TextStyle::Monospace);
+                                ui.scroll_to_rect(
+                                    egui::Rect::from_min_size(
+                                        response.rect.min + egui::vec2(0., h * (line - 1) as f32),
+                                        egui::vec2(10., h),
+                                    ),
+                                    Some(egui::Align::Center),
+                                );
+                            }
+                        }
                         if self.focus_source {
                             response.request_focus();
                             self.focus_source = false;
@@ -510,18 +580,40 @@ impl UmlApp {
                 .show(ctx, &mut render);
         } else {
             let width = ctx.available_rect().width();
-            egui::SidePanel::left("source-panel")
-                .resizable(true)
-                .default_width((width * 0.34).clamp(260., 520.))
-                .min_width(240.)
-                .max_width((width - 320.).max(240.))
-                .frame(crate::theme::panel_frame(ctx))
-                .show(ctx, &mut render);
+            let height = ctx.available_rect().height();
+            let stacked = width < 700. || height > width * 1.2;
+            let panel = if stacked {
+                egui::TopBottomPanel::top("source-stacked")
+                    .resizable(true)
+                    .default_height(height * 0.38)
+                    .height_range(120.0..=(height - 195.).max(120.))
+                    .frame(crate::theme::panel_frame(ctx).inner_margin(6))
+                    .show(ctx, &mut render)
+            } else {
+                egui::SidePanel::left("source-panel")
+                    .resizable(true)
+                    .default_width((width * 0.34).clamp(250., 580.))
+                    .min_width(240.)
+                    .max_width((width - 320.).max(240.))
+                    .frame(crate::theme::panel_frame(ctx))
+                    .show(ctx, &mut render)
+            };
+            let edge = panel.response.rect;
+            let (center, size) = if stacked {
+                (edge.center_bottom(), egui::vec2(44., 3.))
+            } else {
+                (edge.right_center(), egui::vec2(3., 44.))
+            };
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                egui::Rect::from_center_size(center, size),
+                2.,
+                crate::theme::BLUE,
+            );
         }
         if apply {
             if doc.source.conflict {
                 self.source_action = Some(SourceAction::Apply);
-            } else if doc.apply() {
+            } else if doc.request_render(ctx, false, false) {
                 self.status = "코드 적용 완료".into();
             }
         }
@@ -540,6 +632,9 @@ impl UmlApp {
         let Some(doc) = self.documents.get_mut(self.active) else {
             return;
         };
+        if doc.official.is_some() {
+            return;
+        }
         let catalog = Catalog::default();
         let max = (ctx.available_rect().width()
             - if self.view == ViewMode::Split {
@@ -597,163 +692,185 @@ impl UmlApp {
         let Some(doc) = self.documents.get_mut(self.active) else {
             return;
         };
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.blocked {
-                ui.disable();
-            }
-            let d = &mut doc.workspace.diagrams[0];
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("CANVAS")
-                        .strong()
-                        .color(crate::theme::ui_color(ui, crate::theme::BLUE_TEXT)),
-                );
-                ui.small(d.kind.label());
-                ui.separator();
-                ui.selectable_value(&mut self.tool, Tool::Select, "선택");
-                let nodes: &[NodeKind] = match d.kind {
-                    DiagramKind::UseCase => &[
-                        NodeKind::Actor,
-                        NodeKind::UseCase,
-                        NodeKind::Boundary,
-                        NodeKind::Package,
-                        NodeKind::Note,
-                    ],
-                    DiagramKind::Class => &[
-                        NodeKind::Class,
-                        NodeKind::Interface,
-                        NodeKind::AbstractClass,
-                        NodeKind::Enumeration,
-                        NodeKind::Package,
-                        NodeKind::Note,
-                    ],
-                    DiagramKind::StateMachine => &[
-                        NodeKind::State,
-                        NodeKind::InitialState,
-                        NodeKind::FinalState,
-                        NodeKind::Note,
-                    ],
-                    DiagramKind::Sequence => &[],
-                };
-                if !nodes.is_empty() {
-                    ui.menu_button("요소 추가", |ui| {
-                        for &kind in nodes {
-                            crate::palette::node_tool(ui, &mut self.tool, kind);
-                        }
-                    });
+        egui::CentralPanel::default()
+            .frame(crate::theme::panel_frame(ctx).inner_margin(5))
+            .show(ctx, |ui| {
+                if self.blocked {
+                    ui.disable();
                 }
-                if d.kind != DiagramKind::Sequence {
-                    ui.menu_button("관계 연결", |ui| {
-                        for choice in crate::palette::relation_choices(d.kind).into_iter() {
-                            if crate::palette::relation_option(
-                                ui,
-                                &choice.label,
-                                choice.kind,
-                                choice.preset,
-                                self.tool == Tool::Connect(choice.kind),
+                if let Some(render) = &mut doc.official {
+                    if let Some(line) = render.show(ui, doc.source.dirty(), &mut self.fullscreen) {
+                        self.fullscreen = false;
+                        doc.jump_line = Some(line);
+                        self.view = ViewMode::Split;
+                    }
+                    return;
+                }
+                let d = &mut doc.workspace.diagrams[0];
+                ui.horizontal_wrapped(|ui| {
+                    crate::viewport::compact_spacing(ui);
+                    ui.label(
+                        RichText::new("CANVAS")
+                            .strong()
+                            .color(crate::theme::ui_color(ui, crate::theme::BLUE_TEXT)),
+                    );
+                    ui.small(d.kind.label());
+                    ui.separator();
+                    ui.selectable_value(&mut self.tool, Tool::Select, "선택");
+                    let nodes: &[NodeKind] = match d.kind {
+                        DiagramKind::UseCase => &[
+                            NodeKind::Actor,
+                            NodeKind::UseCase,
+                            NodeKind::Boundary,
+                            NodeKind::Package,
+                            NodeKind::Note,
+                        ],
+                        DiagramKind::Class => &[
+                            NodeKind::Class,
+                            NodeKind::Interface,
+                            NodeKind::AbstractClass,
+                            NodeKind::Enumeration,
+                            NodeKind::Package,
+                            NodeKind::Note,
+                        ],
+                        DiagramKind::StateMachine => &[
+                            NodeKind::State,
+                            NodeKind::InitialState,
+                            NodeKind::FinalState,
+                            NodeKind::Note,
+                        ],
+                        DiagramKind::Sequence => &[],
+                    };
+                    if !nodes.is_empty() {
+                        ui.menu_button("요소 추가", |ui| {
+                            for &kind in nodes {
+                                crate::palette::node_tool(ui, &mut self.tool, kind);
+                            }
+                        });
+                    }
+                    if d.kind != DiagramKind::Sequence {
+                        ui.menu_button("관계 연결", |ui| {
+                            for choice in crate::palette::relation_choices(d.kind).into_iter() {
+                                if crate::palette::relation_option(
+                                    ui,
+                                    &choice.label,
+                                    choice.kind,
+                                    choice.preset,
+                                    self.tool == Tool::Connect(choice.kind),
+                                )
+                                .clicked()
+                                {
+                                    self.tool = Tool::Connect(choice.kind);
+                                    doc.canvas.connection_navigation = choice.preset;
+                                    ui.close();
+                                }
+                            }
+                        });
+                    } else {
+                        if ui
+                            .add_enabled(
+                                !d.sequence.participants.is_empty(),
+                                egui::Button::new("노트 추가"),
                             )
                             .clicked()
-                            {
-                                self.tool = Tool::Connect(choice.kind);
-                                doc.canvas.connection_navigation = choice.preset;
-                                ui.close();
-                            }
+                        {
+                            let mut note = Node::new(NodeKind::Note, Point::new(250., 150.));
+                            note.name = "노트 내용을 입력하세요".into();
+                            note.sizing = SizeMode::Auto;
+                            note.note_attachment = Some(NoteAttachment {
+                                side: NoteSide::Over,
+                                targets: d.sequence.participants.iter().map(|p| p.id).collect(),
+                                after: d.sequence.messages.last().map(|m| m.id),
+                            });
+                            doc.canvas.selection = std::collections::HashSet::from([note.id]);
+                            d.nodes.push(note);
+                            self.show_properties = true;
+                            crate::plantuml::common::position_notes(d);
                         }
+                        if ui.button("참여자 추가").clicked() {
+                            let p = Participant {
+                                id: id(),
+                                name: format!("Participant{}", d.sequence.participants.len() + 1),
+                                actor: false,
+                                type_ref: None,
+                                plantuml_alias: None,
+                            };
+                            doc.canvas.selection = std::collections::HashSet::from([p.id]);
+                            d.sequence.participants.push(p);
+                        }
+                        if ui
+                            .add_enabled(
+                                !d.sequence.participants.is_empty(),
+                                egui::Button::new("메시지 추가"),
+                            )
+                            .clicked()
+                        {
+                            let source = d.sequence.participants[0].id;
+                            let target = d.sequence.participants.last().unwrap().id;
+                            let m = Message {
+                                id: id(),
+                                source,
+                                target,
+                                kind: MessageKind::Sync,
+                                text: "message".into(),
+                                method_ref: None,
+                            };
+                            doc.canvas.selection = std::collections::HashSet::from([m.id]);
+                            d.sequence.messages.push(m);
+                            self.show_properties = true;
+                        }
+                    }
+                    if d.kind == DiagramKind::UseCase && ui.button("자동 배치").clicked() {
+                        crate::plantuml::rearrange(d);
+                        doc.canvas.navigation.fit(Fit::Screen);
+                    }
+                    if ui.button("속성 열기").clicked() {
+                        self.show_properties = true;
+                        self.fullscreen = false;
+                    }
+                    doc.canvas
+                        .navigation
+                        .controls(ui, d.view.zoom, &mut self.fullscreen);
+                });
+                if d.kind == DiagramKind::Sequence {
+                    ui.collapsing("메시지 순서", |ui| {
+                        properties::sequence_list(
+                            ui,
+                            &mut d.sequence,
+                            &mut doc.canvas.selection,
+                            "",
+                        );
                     });
-                } else {
-                    if ui
-                        .add_enabled(
-                            !d.sequence.participants.is_empty(),
-                            egui::Button::new("노트 추가"),
-                        )
-                        .clicked()
-                    {
-                        let mut note = Node::new(NodeKind::Note, Point::new(250., 150.));
-                        note.name = "노트 내용을 입력하세요".into();
-                        note.sizing = SizeMode::Auto;
-                        note.note_attachment = Some(NoteAttachment {
-                            side: NoteSide::Over,
-                            targets: d.sequence.participants.iter().map(|p| p.id).collect(),
-                            after: d.sequence.messages.last().map(|m| m.id),
-                        });
-                        doc.canvas.selection = std::collections::HashSet::from([note.id]);
-                        d.nodes.push(note);
-                        self.show_properties = true;
-                        crate::plantuml::common::position_notes(d);
-                    }
-                    if ui.button("참여자 추가").clicked() {
-                        let p = Participant {
-                            id: id(),
-                            name: format!("Participant{}", d.sequence.participants.len() + 1),
-                            actor: false,
-                            type_ref: None,
-                            plantuml_alias: None,
-                        };
-                        doc.canvas.selection = std::collections::HashSet::from([p.id]);
-                        d.sequence.participants.push(p);
-                    }
-                    if ui
-                        .add_enabled(
-                            !d.sequence.participants.is_empty(),
-                            egui::Button::new("메시지 추가"),
-                        )
-                        .clicked()
-                    {
-                        let source = d.sequence.participants[0].id;
-                        let target = d.sequence.participants.last().unwrap().id;
-                        let m = Message {
-                            id: id(),
-                            source,
-                            target,
-                            kind: MessageKind::Sync,
-                            text: "message".into(),
-                            method_ref: None,
-                        };
-                        doc.canvas.selection = std::collections::HashSet::from([m.id]);
-                        d.sequence.messages.push(m);
-                        self.show_properties = true;
+                }
+                ui.separator();
+                self.canvas_size = ui.available_size();
+                doc.canvas.ui(ui, d, &mut self.tool);
+                if let Some(action) = doc.canvas.context_action.take() {
+                    use crate::canvas::ContextAction;
+                    match action {
+                        ContextAction::Delete => {
+                            d.delete(&doc.canvas.selection);
+                            doc.canvas.selection.clear();
+                        }
+                        ContextAction::Copy => {
+                            self.clipboard = Clipboard::copy(d, &doc.canvas.selection)
+                        }
+                        ContextAction::Paste => doc.canvas.selection = self.clipboard.paste(d),
+                        ContextAction::Duplicate => {
+                            self.clipboard = Clipboard::copy(d, &doc.canvas.selection);
+                            doc.canvas.selection = self.clipboard.paste(d);
+                        }
                     }
                 }
-                if ui.button("화면 맞춤").clicked() {
-                    canvas::fit(d, self.canvas_size);
+                if let Some(notice) = &doc.canvas.notice {
+                    self.status = notice.clone();
                 }
-                if ui.button("속성 열기").clicked() {
+                if let Some(id) = doc.canvas.edit_name.take() {
+                    doc.properties.focus_name = Some(id);
                     self.show_properties = true;
+                    self.fullscreen = false;
                 }
             });
-            if d.kind == DiagramKind::Sequence {
-                ui.collapsing("메시지 순서", |ui| {
-                    properties::sequence_list(ui, &mut d.sequence, &mut doc.canvas.selection, "");
-                });
-            }
-            ui.separator();
-            self.canvas_size = ui.available_size();
-            doc.canvas.ui(ui, d, &mut self.tool);
-            if let Some(action) = doc.canvas.context_action.take() {
-                use crate::canvas::ContextAction;
-                match action {
-                    ContextAction::Delete => {
-                        d.delete(&doc.canvas.selection);
-                        doc.canvas.selection.clear();
-                    }
-                    ContextAction::Copy => {
-                        self.clipboard = Clipboard::copy(d, &doc.canvas.selection)
-                    }
-                    ContextAction::Paste => doc.canvas.selection = self.clipboard.paste(d),
-                    ContextAction::Duplicate => {
-                        self.clipboard = Clipboard::copy(d, &doc.canvas.selection);
-                        doc.canvas.selection = self.clipboard.paste(d);
-                    }
-                }
-            }
-            if let Some(notice) = &doc.canvas.notice {
-                self.status = notice.clone();
-            }
-            if let Some(id) = doc.canvas.edit_name.take() {
-                doc.properties.focus_name = Some(id);
-                self.show_properties = true;
-            }
-        });
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| {
@@ -786,15 +903,31 @@ impl UmlApp {
             if doc.source.conflict {
                 self.source_action = Some(SourceAction::Apply);
             } else {
-                doc.apply();
+                doc.request_render(ctx, false, false);
             }
+        }
+        if !self.documents.is_empty()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11))
+        {
+            self.fullscreen = !self.fullscreen;
+        }
+        if self.fullscreen && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.fullscreen = false;
         }
         if ctx.wants_keyboard_input() {
             return;
         }
+        if (self.fullscreen || self.view != ViewMode::Source)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F))
+        {
+            self.fit_active();
+        }
         let Some(doc) = self.documents.get_mut(self.active) else {
             return;
         };
+        if doc.official.is_some() {
+            return;
+        }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) {
             if ctx.input(|i| i.modifiers.shift) {
                 doc.redo();
@@ -805,7 +938,7 @@ impl UmlApp {
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Y)) {
             doc.redo();
         }
-        if self.view == ViewMode::Source {
+        if !self.fullscreen && self.view == ViewMode::Source {
             return;
         }
         let d = &mut doc.workspace.diagrams[0];
@@ -830,9 +963,6 @@ impl UmlApp {
                 .map(|n| n.id)
                 .chain(d.sequence.participants.iter().map(|p| p.id))
                 .collect();
-        }
-        if ctx.input(|i| i.key_pressed(Key::F)) {
-            canvas::fit(d, self.canvas_size);
         }
     }
     fn begin_rename(&mut self) {
@@ -954,7 +1084,7 @@ impl UmlApp {
                             if let Some(doc) = self.documents.get_mut(self.active) {
                                 match action {
                                     SourceAction::Apply => {
-                                        doc.apply();
+                                        doc.request_render(ctx, false, false);
                                     }
                                     SourceAction::Regenerate => {
                                         doc.source.refresh(&doc.workspace.diagrams[0])
@@ -1029,19 +1159,24 @@ impl UmlApp {
                                 .set_file_name(format!("diagram.{ext}"))
                                 .save_file()
                             {
-                                let drawing = scene::build(doc.diagram());
-                                let result = if self.export_svg {
-                                    crate::export::svg(
-                                        &drawing,
-                                        &path.with_extension(ext),
-                                        &self.export_options,
-                                    )
+                                let result = if let Some(render) = &doc.official {
+                                    render.export(&path.with_extension(ext), self.export_svg)
                                 } else {
-                                    scene::export_png(
-                                        &drawing,
-                                        &path.with_extension(ext),
-                                        &self.export_options,
-                                    )
+                                    let drawing = scene::build(doc.diagram());
+                                    if self.export_svg {
+                                        crate::export::svg(
+                                            &drawing,
+                                            &path.with_extension(ext),
+                                            &self.export_options,
+                                        )
+                                    } else {
+                                        scene::export_png(
+                                            &drawing,
+                                            &path.with_extension(ext),
+                                            &self.export_options,
+                                        )
+                                    }
+                                    .map(|_| ())
                                 };
                                 match result {
                                     Ok(_) => {
@@ -1077,7 +1212,12 @@ impl eframe::App for UmlApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quit(ctx);
         }
-        for doc in &mut self.documents {
+        for (i, doc) in self.documents.iter_mut().enumerate() {
+            if let Some(status) = doc.poll_render()
+                && i == self.active
+            {
+                self.status = status.into();
+            }
             doc.begin_frame();
         }
         if ctx.input(|i| i.pointer.primary_pressed()) {
@@ -1095,6 +1235,7 @@ impl eframe::App for UmlApp {
             || self.source_action.is_some()
             || self.error.is_some()
             || self.show_export;
+        let was_fullscreen = self.fullscreen;
         if !blocked {
             self.shortcuts(ctx);
             let dropped: Vec<_> = ctx.input(|i| {
@@ -1123,18 +1264,35 @@ impl eframe::App for UmlApp {
             .unwrap_or_else(|| "PlantUML Studio".into());
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title));
         self.blocked = blocked;
-        self.toolbar(ctx);
-        self.tabs(ctx);
+        if self.documents.is_empty() {
+            self.fullscreen = false;
+        }
+        if !self.fullscreen {
+            self.toolbar(ctx);
+            self.tabs(ctx);
+        }
         if self.documents.is_empty() {
             self.home(ctx);
         } else {
-            self.inspector(ctx);
-            if self.view != ViewMode::Diagram {
+            if !self.fullscreen {
+                self.inspector(ctx);
+            }
+            if !self.fullscreen && self.view != ViewMode::Diagram {
                 self.source_panel(ctx);
             }
-            if self.view != ViewMode::Source {
+            if self.fullscreen || self.view != ViewMode::Source {
                 self.diagram_panel(ctx);
             }
+        }
+        if self.fullscreen != was_fullscreen {
+            if self.fullscreen {
+                self.previous_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.memory_mut(|m| m.stop_text_input());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                self.fullscreen || self.previous_fullscreen,
+            ));
+            ctx.request_repaint();
         }
         self.dialogs(ctx);
         if let Some(doc) = self.documents.get_mut(self.active) {
@@ -1145,6 +1303,9 @@ impl eframe::App for UmlApp {
                     if before.diagrams[0].nodes.get(i) != Some(node) {
                         node.reflow();
                     }
+                }
+                if doc.official.is_none() && before.diagrams[0].nodes != doc.diagram().nodes {
+                    crate::plantuml::enclose_children(doc.diagram_mut());
                 }
                 doc.record_frame(before);
             }
@@ -1427,6 +1588,35 @@ mod tests {
                 }],
             );
         }
+    }
+    #[test]
+    fn fullscreen_shortcut_expands_canvas_and_escape_restores_split() {
+        let size = egui::vec2(1200., 820.);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, size, vec![]);
+        }
+        let split = app.canvas_size;
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let output = frame(&ctx, &mut app, size, vec![key(Key::F11)]);
+        assert!(app.fullscreen);
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|v| matches!(v, egui::ViewportCommand::Fullscreen(true)))
+        );
+        assert!(app.canvas_size.x > split.x && app.canvas_size.y > split.y);
+        frame(&ctx, &mut app, size, vec![key(Key::Escape)]);
+        assert!(!app.fullscreen);
+        assert_eq!(app.canvas_size, split);
     }
     #[test]
     fn split_source_canvas_controls_fit_large_and_small_windows() {
