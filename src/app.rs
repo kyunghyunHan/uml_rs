@@ -25,7 +25,13 @@ enum Pending {
     Close(usize),
     Quit,
 }
+struct RenameDialog {
+    stem: String,
+    focus: bool,
+    error: Option<String>,
+}
 pub struct UmlApp {
+    rename_dialog: Option<RenameDialog>,
     pub documents: Vec<Document>,
     active: usize,
     view: ViewMode,
@@ -74,6 +80,7 @@ impl UmlApp {
             prefs,
             status: "PlantUML 파일을 열거나 새로 만드세요".into(),
             error: None,
+            rename_dialog: None,
             new_dialog: false,
             new_kind: DiagramKind::UseCase,
             pending: None,
@@ -194,6 +201,7 @@ impl UmlApp {
         self.source_action = None;
     }
     fn quit(&mut self, ctx: &egui::Context) {
+        self.rename_dialog = None;
         if let Some(index) = self.documents.iter().position(Document::dirty) {
             self.active = index;
             self.pending = Some(Pending::Quit);
@@ -215,6 +223,7 @@ impl UmlApp {
                     ui.separator();
                     if ui.add_enabled(!self.documents.is_empty(), egui::Button::new("저장    ⌘S")).clicked() { self.save(self.active, false); ui.close(); }
                     if ui.add_enabled(!self.documents.is_empty(), egui::Button::new("다른 이름으로 저장    ⇧⌘S")).clicked() { self.save(self.active, true); ui.close(); }
+                    if ui.add_enabled(!self.documents.is_empty(), egui::Button::new("파일 이름 변경…")).clicked() { self.begin_rename(); ui.close(); }
                     if ui.add_enabled(!self.documents.is_empty(), egui::Button::new("파일 닫기    ⌘W")).clicked() { self.close(self.active); ui.close(); }
                 });
                 if ui.button("열기").clicked() { self.open(); }
@@ -268,6 +277,7 @@ impl UmlApp {
             return;
         }
         let mut close = None;
+        let mut rename = false;
         egui::TopBottomPanel::top("file-tabs")
             .frame(crate::theme::toolbar_frame(ctx))
             .show(ctx, |ui| {
@@ -287,6 +297,7 @@ impl UmlApp {
                                 index == self.active,
                             );
                             if response.select.clicked() {
+                                rename = response.select.double_clicked();
                                 self.active = index;
                                 self.tool = Tool::Select;
                                 self.source_action = None;
@@ -303,6 +314,8 @@ impl UmlApp {
             });
         if let Some(index) = close {
             self.close(index);
+        } else if rename {
+            self.begin_rename();
         }
     }
     fn home(&mut self, ctx: &egui::Context) {
@@ -822,7 +835,86 @@ impl UmlApp {
             canvas::fit(d, self.canvas_size);
         }
     }
+    fn begin_rename(&mut self) {
+        let title = self.documents[self.active].title();
+        self.rename_dialog = Some(RenameDialog {
+            stem: Path::new(&title)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            focus: true,
+            error: None,
+        });
+    }
+    fn show_rename(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.rename_dialog.take() else {
+            return;
+        };
+        let doc = &mut self.documents[self.active];
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut confirm = false;
+        egui::Modal::new("rename-file".into()).show(ctx, |ui| {
+            ui.heading("파일 이름 변경");
+            ui.label(if doc.path.is_some() {
+                "같은 폴더에서 파일 이름만 변경합니다."
+            } else {
+                "처음 저장할 때 사용할 이름을 입력하세요."
+            });
+            ui.horizontal(|ui| {
+                let mut field = egui::TextEdit::singleline(&mut dialog.stem)
+                    .desired_width(260.)
+                    .show(ui);
+                if dialog.focus {
+                    field.response.request_focus();
+                    field
+                        .state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(dialog.stem.chars().count()),
+                        )));
+                    field.state.store(ctx, field.response.id);
+                    dialog.focus = false;
+                }
+                if field.response.changed() {
+                    dialog.error = None;
+                }
+                confirm = field.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.label(format!(".{}", doc.file_extension()));
+            });
+            if let Some(error) = &dialog.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.horizontal(|ui| {
+                confirm |= ui.button("변경").clicked();
+                cancel |= ui.button("취소").clicked();
+            });
+        });
+        if cancel {
+            return;
+        }
+        if confirm {
+            let old = doc.path.clone();
+            match doc.rename(&dialog.stem) {
+                Ok(()) => {
+                    if let (Some(old), Some(new)) = (old, &doc.path) {
+                        self.prefs.recent.retain(|p| p != &old);
+                        self.prefs.remember(new);
+                    }
+                    self.status = format!("파일 이름 변경 · {}", doc.title());
+                    return;
+                }
+                Err(error) => {
+                    dialog.error = Some(error);
+                    dialog.focus = true;
+                }
+            }
+        }
+        self.rename_dialog = Some(dialog);
+    }
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.show_rename(ctx);
         if self.new_dialog {
             egui::Window::new("새 PlantUML 파일")
                 .collapsible(false)
@@ -998,6 +1090,7 @@ impl eframe::App for UmlApp {
             .get(self.active)
             .map(|d| (d.diagram().id, d.workspace.clone()));
         let blocked = self.pending.is_some()
+            || self.rename_dialog.is_some()
             || self.new_dialog
             || self.source_action.is_some()
             || self.error.is_some()
@@ -1434,6 +1527,64 @@ mod tests {
         app.close(0);
         assert_eq!(app.documents.len(), 1);
         assert!(app.documents[0].source.text.contains("independent"));
+    }
+    #[test]
+    fn rename_dialog_accepts_enter_and_cancels_with_escape() {
+        let size = egui::vec2(1440., 920.);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        frame(&ctx, &mut app, size, vec![]);
+        for (text, key) in [("설계.v2", Key::Enter), ("취소", Key::Escape)] {
+            app.begin_rename();
+            frame(&ctx, &mut app, size, vec![]);
+            frame(&ctx, &mut app, size, vec![egui::Event::Text(text.into())]);
+            frame(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+            );
+            assert!(app.rename_dialog.is_none());
+            assert_eq!(app.documents[0].title(), "설계.v2.puml");
+            assert!(app.documents[0].path.is_none());
+        }
+    }
+    #[test]
+    fn rename_preserves_draft_and_rejects_conflicts() {
+        let mut app = app(&egui::Context::default());
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("before.puml");
+        let new = dir.path().join("after.puml");
+        let taken = dir.path().join("taken.puml");
+        std::fs::write(&taken, "existing").unwrap();
+        let doc = &mut app.documents[0];
+        doc.save_to(&old).unwrap();
+        let original = std::fs::read(&old).unwrap();
+        for invalid in [" ", "../outside", "taken"] {
+            assert!(doc.rename(invalid).is_err());
+            assert_eq!(doc.path.as_ref(), Some(&old));
+        }
+        assert_eq!(std::fs::read(&taken).unwrap(), b"existing");
+        doc.source.text.push_str("\n' pending edit\n");
+        doc.rename("after").unwrap();
+        assert!(doc.dirty());
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(&new).unwrap(), original);
+        assert!(app.save(0, false));
+        assert!(
+            std::fs::read_to_string(&new)
+                .unwrap()
+                .contains("pending edit")
+        );
+        std::fs::write(&new, "external").unwrap();
+        assert!(app.documents[0].rename("before").is_err());
+        assert!(!old.exists());
     }
     #[test]
     fn document_save_shortcut_works_while_typing_source() {

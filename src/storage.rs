@@ -102,6 +102,38 @@ pub fn save(
     atomic_write(path, content.as_bytes())?;
     Ok(FileRevision(content.into_bytes()))
 }
+pub(crate) fn rename_file(old: &Path, new: &Path, expected: &FileRevision) -> Result<(), String> {
+    check_extension(new)?;
+    let _old_lock = SaveLock::acquire(old)?;
+    let _new_lock = SaveLock::acquire(new)?;
+    if read_bytes(old)? != expected.0 {
+        return Err("다른 프로그램이 원본 파일을 변경했습니다. 파일을 다시 확인하세요".into());
+    }
+    rename_exclusive(old, new).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "같은 이름의 파일이 이미 있습니다".into()
+        } else {
+            format!("파일 이름 변경 실패: {e}")
+        }
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_exclusive(old: &Path, new: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, old, CWD, new, RenameFlags::NOREPLACE)?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rename_exclusive(old: &Path, new: &Path) -> std::io::Result<()> {
+    fs::hard_link(old, new)?;
+    if let Err(error) = fs::remove_file(old) {
+        let _ = fs::remove_file(new);
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     atomic_write_using(path, |f| f.write_all(bytes))
 }

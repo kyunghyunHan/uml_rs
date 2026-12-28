@@ -12,6 +12,7 @@ pub struct Document {
     pub canvas: CanvasState,
     pub properties: PropertiesState,
     pub history: History,
+    suggested_name: Option<String>,
     revision: Option<storage::FileRevision>,
     saved_model: Option<Workspace>,
     saved_source: String,
@@ -36,6 +37,7 @@ impl Document {
             canvas: CanvasState::new(),
             properties,
             history: History::default(),
+            suggested_name: None,
             revision: None,
             saved_model: None,
             saved_source: String::new(),
@@ -66,7 +68,40 @@ impl Document {
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .map(str::to_owned)
+            .or_else(|| self.suggested_name.clone())
             .unwrap_or_else(|| format!("{}.puml", self.diagram().name))
+    }
+    pub(crate) fn file_extension(&self) -> &str {
+        self.path
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(|s| s.to_str())
+            .unwrap_or("puml")
+    }
+    pub fn rename(&mut self, stem: &str) -> Result<(), String> {
+        let stem = stem.trim();
+        if matches!(stem, "" | "." | "..")
+            || stem.contains(['/', '\\', ':'])
+            || stem.chars().any(char::is_control)
+        {
+            return Err("폴더 경로 없이 유효한 파일 이름을 입력하세요".into());
+        }
+        if let Some(old) = &self.path {
+            let new = old.with_file_name(format!("{stem}.{}", self.file_extension()));
+            if new != *old {
+                storage::rename_file(
+                    old,
+                    &new,
+                    self.revision
+                        .as_ref()
+                        .ok_or("원본 파일을 확인할 수 없습니다")?,
+                )?;
+                self.path = Some(new);
+            }
+        } else {
+            self.suggested_name = Some(format!("{stem}.puml"));
+        }
+        Ok(())
     }
     pub fn dirty(&self) -> bool {
         self.saved_model
